@@ -3,23 +3,48 @@
 Use an Android phone as a touchpad, keyboard, custom button panel and gamepad for
 your PC (Linux and Windows) over local Wi-Fi.
 
-**Status:** steps 1–4 of the roadmap. The Android app works as a touchpad (move, tap to
+**Status:** steps 1–5 of the roadmap. The Android app works as a touchpad (move, tap to
 click, two-finger scroll, hold-able mouse buttons), a keyboard (phone keyboard typing,
 special keys, sticky modifiers, shortcuts), an Xbox 360 controller, and custom layouts
 of buttons, sticks and touchpads that you arrange yourself. The PC server turns that
-into real mouse, keyboard and controller input.
+into real mouse, keyboard and controller input. Phones pair once with a QR code, find
+the PC by themselves on any network, and everything they send is encrypted.
+
+## Quick start
+
+1. On the PC, start the server:
+
+   ```bash
+   cargo run --release -p remotepad-server
+   ```
+
+   The first time, no phone is paired yet, so it shows a **QR code** and a code like
+   `ABCD-EFGH-JKLM-NPQR`.
+2. In the app, tap **Scan QR code** and point the camera at it. With no camera handy,
+   use **Enter code** and type the PC's address and the code instead.
+3. That's it. From then on the phone finds the PC by itself on whatever network you're
+   on (home Wi-Fi, your phone's hotspot) and connects. **Connect automatically** does
+   it as soon as the PC shows up.
+
+To pair another phone later, type `p` + Enter in the server's terminal, or pick
+**Pair new phone…** from its tray icon, which shows the QR code as a web page.
 
 ## Layout
 
 ```
 crates/protocol/     wire format shared by server and clients (spec: docs/protocol.md)
-crates/server/       PC server: network + input injection
-  src/input/linux.rs     uinput virtual mouse
-  src/input/windows.rs   SendInput
+crates/server/       PC server
+  src/session.rs         encrypted handshake (pair / connect), input
+  src/store.rs           server id + paired phones (~/.config/remotepad)
+  src/pairing.rs         pairing codes, QR in the terminal and as a web page
+  src/tray.rs            tray icon (KDE/StatusNotifier on Linux, notification area on Windows)
+  src/autostart.rs       start at login
+  src/input/linux.rs     uinput mouse, keyboard, Xbox 360 pads
+  src/input/windows.rs   SendInput, ViGEm pads
 crates/test-client/  stand-in for the phone, for testing the server
 android/             Android app (Kotlin, Jetpack Compose)
-  protocol/Protocol.kt   Kotlin port of the wire format
-  net/RemoteClient.kt    TCP/UDP connection, heartbeat
+  protocol/              Kotlin port of the wire format and crypto
+  net/                   encrypted connection, discovery, pairing, paired PCs
   touchpad/              finger movement → pointer speed, acceleration, scroll
   keyboard/              phone-keyboard capture, sticky modifiers
   gamepad/               controller state streaming, sticks / D-pad / buttons
@@ -37,7 +62,9 @@ Open the `android/` folder in Android Studio and press Run with your phone plugg
 cd android && ./gradlew installDebug
 ```
 
-In the app, enter the address and token the server prints and tap Connect. Gestures:
+Pair as in the quick start. Your PCs are listed on the first screen with a green dot
+when they're on the network; PCs that answer but aren't paired yet are listed with a
+**Pair** button. Touchpad gestures:
 
 - one finger: move the pointer, tap to left-click
 - two fingers: scroll, tap to right-click
@@ -72,7 +99,7 @@ Tap **Gamepad** for a landscape, full-screen Xbox controller:
 ### Custom layouts
 
 Tap **Layouts** to build your own screens. Three ready-made ones are included:
-**Shooter** (WASD stick, mouse-look area, Fire/Aim/Jump, number keys), **Xbox
+**Shooter** (WASD stick, mouse-look area, Fire/Aim/Jump, number keys, ⌨ for chat), **Xbox
 controller** and **Media & slides**. **+ New** starts from any of them or from a blank
 screen.
 
@@ -82,10 +109,19 @@ In the **editor** (landscape):
   to an 8 dp grid.
 - Tap a selected control again (or use **Settings**) to choose what it does:
   - **Button:** a key or combination such as Ctrl+Shift+T, a mouse button, a
-    controller button or trigger, or text to type. It can be *hold* or *toggle* (tap on,
-    tap off), rounded or circular.
+    controller button or trigger, text to type, or **Phone keyboard**, which shows the
+    phone keyboard over the layout so you can type to the PC. It can be *hold* or
+    *toggle* (tap on, tap off), rounded or circular.
   - **Stick:** controller left or right stick, mouse movement (with a speed setting),
-    WASD or arrow keys. Diagonals press two keys.
+    WASD, arrow keys, or **Custom keys**. The center either follows your thumb or is
+    fixed in the middle of the area.
+    - **Custom keys** are built from *zones*. Each zone is a slice of the circle with its
+      own key or combination, a direction, a width and a push-distance range. You can
+      have any number of zones, and where zones overlap, both zones' keys are held. Presets: 4 (WASD), 8 (numpad
+      directions), 3, 2 ↔, 2 ↕, and Walk / run (inner ring WASD, outer ring Shift+WASD).
+    - **Lock points** work with any stick. Dragging near one snaps the knob to it, and
+      letting go there keeps the stick locked (keys or stick held) until you touch it
+      again, for example to auto-run.
   - **D-pad:** controller D-pad, arrow keys or WASD.
   - **Touchpad area:** a mouse touchpad, for example for mouse-look.
 - **Done** (or Back) saves. **Discard** throws the changes away.
@@ -105,38 +141,60 @@ US keyboard (é, Cyrillic) are skipped for now. Switch the PC to the US layout w
 typing from the phone. Windows has no such limit: it types with the layout of the
 window you're typing into.
 
-Tests run on the PC. To also check the app's network code against a running server:
+## The server
 
 ```bash
-cargo run -p remotepad-server -- --dry-run --token test
+cargo run --release -p remotepad-server               # run (tray icon + terminal)
+cargo run --release -p remotepad-server -- devices    # list paired phones
+cargo run --release -p remotepad-server -- unpair A35 # forget a phone (name or id)
+cargo run --release -p remotepad-server -- autostart on   # start at login (off / status)
 ```
+
+- **While it runs:** `p` + Enter opens pairing for 5 minutes, `d` lists paired phones,
+  and `q` quits. The tray icon shows who's connected and offers **Pair new phone…**,
+  **Start at login** and **Quit**.
+- **Where things are kept:** the server's id and the paired phones live in
+  `~/.config/remotepad` (or `%APPDATA%\remotepad`), readable only by you. Unpairing
+  takes effect at once, even while the server runs.
+- **Useful options:** `--dry-run` logs input instead of injecting it. `--no-tray` runs
+  without the tray icon. `--pair` opens pairing at startup, which happens by itself
+  while no phone is paired. `--config-dir` uses another folder.
+
+**Security:**
+- **Pairing:** the code is 80 random bits, works once, expires after 5 minutes, and
+  pairing closes after 5 wrong tries. Pairing gives the phone its own 256-bit secret.
+- **Encryption:** every later connection derives fresh AES-256-GCM keys from that
+  secret, so everything you type travels encrypted and can't be tampered with.
+- **Discovery:** answers reveal only the PC's name and id.
+
+### Test client
+
+`remotepad-test` stands in for the phone:
 
 ```bash
-cd android && REMOTEPAD_SERVER=127.0.0.1:47800 REMOTEPAD_TOKEN=test ./gradlew :app:testDebugUnitTest
+cargo run -p remotepad-test -- discover                       # list servers on the network
+cargo run -p remotepad-test -- --host 127.0.0.1 pair ABCD-EFGH-JKLM-NPQR
+cargo run -p remotepad-test -- circle                         # mouse draws a circle
+cargo run -p remotepad-test -- ping                           # round-trip latency
+cargo run -p remotepad-test -- type "Hello!"
+cargo run -p remotepad-test -- key ctrl+shift+t
+cargo run -p remotepad-test -- stuck-test                     # server must release button + key
+cargo run -p remotepad-test -- gamepad --edge-cases
 ```
 
-## Run it
+It saves its pairing in `remotepad-test-creds.json` (`--creds` to change). For a
+throwaway server that doesn't touch your real pairings:
 
 ```bash
-cargo run --release -p remotepad-server
+cargo run -p remotepad-server -- --dry-run --no-tray --config-dir /tmp/rp
 ```
 
-The server prints the address to connect to and a random token (use `--token` to fix
-it). Then, from another terminal or another PC:
+The app's network code can be tested against such a server too, using the code it
+logs:
 
 ```bash
-cargo run -p remotepad-test -- --token <TOKEN> circle       # mouse draws a circle
-cargo run -p remotepad-test -- --token <TOKEN> ping         # round-trip latency
-cargo run -p remotepad-test -- --token <TOKEN> click right
-cargo run -p remotepad-test -- --token <TOKEN> scroll -3
-cargo run -p remotepad-test -- --token <TOKEN> type "Hello!"
-cargo run -p remotepad-test -- --token <TOKEN> key ctrl+shift+t
-cargo run -p remotepad-test -- --token <TOKEN> stuck-test   # server must release button + key
-cargo run -p remotepad-test -- --token <TOKEN> gamepad --edge-cases
+cd android && REMOTEPAD_SERVER=127.0.0.1:47800 REMOTEPAD_PAIR_CODE=ABCD-EFGH-JKLM-NPQR ./gradlew :app:testDebugUnitTest
 ```
-
-Add `--host <PC IP>` when testing from another machine. Run the server with
-`--dry-run` to log input instead of moving the real mouse.
 
 ## Linux setup
 
@@ -169,10 +227,14 @@ installers, UAC prompts). To control those, run the server as administrator.
 
 ## How it works
 
-- **TCP** carries the handshake, a heartbeat every second, and button presses, since
-  those must arrive.
-- **UDP** carries mouse movement and scroll, where a lost packet doesn't matter and
-  waiting for a resend would only add lag.
+- **Discovery:** the phone broadcasts a small query on every network interface (and to
+  addresses that worked before). Servers answer with their name and id, and the phone
+  connects to the one it's paired with, wherever it is now.
+- **TCP** carries the encrypted handshake, a heartbeat every second, and button and key
+  presses, since those must arrive.
+- **UDP** carries mouse movement, scroll and the controller, where a lost packet doesn't
+  matter and waiting for a resend would only add lag. Datagrams are encrypted too, and
+  replayed ones are dropped.
 - If a phone disconnects or stops sending heartbeats for 3 s, the server releases
   every button it was holding. Stopping the server does the same.
 
@@ -182,5 +244,5 @@ installers, UAC prompts). To control those, run the server as administrator.
 2. ~~Keyboard: typed text and special keys~~ ← done
 3. ~~Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)~~ ← done
 4. ~~Custom button layouts and profiles in the app~~ ← done
-5. QR pairing, auto-discovery (mDNS), tray icon, start on boot
+5. ~~QR pairing, auto-discovery, encryption, tray icon, start at login~~ ← done
 6. Polish: latency tuning, haptics, gyro aiming, per-game profiles

@@ -1,7 +1,9 @@
 package dev.remotepad.net
 
 import dev.remotepad.protocol.ClientMsg
+import dev.remotepad.protocol.Crypto
 import dev.remotepad.protocol.GamepadState
+import dev.remotepad.protocol.HelloMode
 import dev.remotepad.protocol.MouseButton
 import dev.remotepad.protocol.Protocol
 import dev.remotepad.protocol.ProtocolException
@@ -39,16 +41,34 @@ sealed interface ConnectionState {
 }
 
 /**
- * Connection to the PC server: TCP for the handshake, heartbeat and buttons,
- * UDP for movement and scroll. Plain JVM code so it can be tested against a
- * real server from a unit test.
+ * Encrypted connection to the PC server: TCP for the handshake, heartbeat,
+ * buttons and keys; UDP for movement, scroll and the controller. Plain JVM
+ * code so it can be tested against a real server from a unit test.
  *
- * The input methods ([move], [scroll], [button]) never block, so they're safe
- * to call from touch handlers on the main thread.
+ * The input methods never block, so they're safe to call from touch handlers.
  */
 class RemoteClient(private val scope: CoroutineScope) {
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    /** How to authenticate. */
+    sealed interface Auth {
+        /** A paired phone. Connecting fails if the server's id isn't [serverId]. */
+        class Device(val deviceId: ByteArray, val secret: ByteArray, val serverId: ByteArray) : Auth
+
+        /** Pairing with the code the server shows. [serverId] (from the QR code) is checked if given. */
+        class Pair(val code: String, val serverId: ByteArray?) : Auth
+    }
+
+    /** What pairing hands out; save it to connect later. */
+    data class PairResult(val serverId: String, val serverName: String, val deviceId: String, val secret: String)
+
+    sealed interface Outcome {
+        data class Connected(val paired: PairResult?) : Outcome
+
+        /** [tryOtherAddresses]: it was a network problem, so another address may work. */
+        data class Failed(val message: String, val tryOtherAddresses: Boolean) : Outcome
+    }
 
     // Read from touch handlers (main thread) and written from IO threads.
     @Volatile
@@ -59,12 +79,15 @@ class RemoteClient(private val scope: CoroutineScope) {
         val udp: DatagramSocket,
         val input: DataInputStream,
         val output: OutputStream,
+        val tx: Crypto.FrameCipher,
+        val rx: Crypto.FrameCipher,
+        val udpCipher: Crypto.DatagramCipher,
         val sessionId: Long,
         val serverName: String,
         val job: Job,
         // Must arrive, so never dropped.
         val reliable: Channel<ClientMsg> = Channel(Channel.UNLIMITED),
-        // Lossy anyway. If sending ever falls behind, drop the oldest movement
+        // Lossy anyway. If sending ever falls behind, drop the oldest
         // rather than building up lag.
         val lossy: Channel<ClientMsg> = Channel(64, BufferOverflow.DROP_OLDEST),
     ) {
@@ -76,22 +99,24 @@ class RemoteClient(private val scope: CoroutineScope) {
         }
     }
 
-    /** Connects and returns once the handshake is done or has failed (see [state]). */
-    suspend fun connect(host: String, port: Int, token: String, deviceName: String) {
+    suspend fun connect(host: String, port: Int, auth: Auth, deviceName: String): Outcome {
         disconnect()
         _state.value = ConnectionState.Connecting
-        try {
-            val conn = withContext(Dispatchers.IO) { handshake(host, port, token, deviceName) }
+        return try {
+            val (conn, paired) = withContext(Dispatchers.IO) { handshake(host, port, auth, deviceName) }
             // Register before starting workers, so a worker that fails right
             // away finds its connection and reports the error.
             connection = conn
             _state.value = ConnectionState.Connected(conn.serverName)
             startWorkers(conn)
+            Outcome.Connected(paired)
         } catch (e: CancellationException) {
             _state.value = ConnectionState.Disconnected()
             throw e
         } catch (e: Exception) {
-            _state.value = ConnectionState.Disconnected(describe(e))
+            val failed = describe(e, auth)
+            _state.value = ConnectionState.Disconnected(failed.message)
+            failed
         }
     }
 
@@ -139,7 +164,11 @@ class RemoteClient(private val scope: CoroutineScope) {
 
     // ------------------------------------------------------------------
 
-    private fun handshake(host: String, port: Int, token: String, deviceName: String): Connection {
+    private class RejectedException(val reason: RejectReason) : Exception("rejected: $reason")
+    private class WrongServerException : Exception("different server")
+    private class AuthFailedException : Exception("authentication failed")
+
+    private fun handshake(host: String, port: Int, auth: Auth, deviceName: String): Pair<Connection, PairResult?> {
         val tcp = Socket()
         try {
             tcp.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
@@ -148,11 +177,61 @@ class RemoteClient(private val scope: CoroutineScope) {
             val input = DataInputStream(tcp.getInputStream().buffered())
             val output = tcp.getOutputStream()
 
-            output.writeFrame(ClientMsg.Hello(Protocol.VERSION, token, deviceName))
-            val welcome = when (val reply = ServerMsg.decode(input.readFrame())) {
-                is ServerMsg.Welcome -> reply
+            // Hello → Challenge (plaintext).
+            val clientNonce = Crypto.randomBytes(Crypto.NONCE_LEN)
+            val (mode, deviceId) = when (auth) {
+                is Auth.Device -> HelloMode.Connect to auth.deviceId
+                is Auth.Pair -> HelloMode.Pair to ByteArray(Crypto.ID_LEN)
+            }
+            output.writeFrame(ClientMsg.Hello(Protocol.VERSION, mode, deviceId, clientNonce, deviceName).encode())
+            val challenge = when (val reply = ServerMsg.decode(input.readFrame())) {
+                is ServerMsg.Challenge -> reply
                 is ServerMsg.Reject -> throw RejectedException(reply.reason)
                 else -> throw ProtocolException("unexpected reply $reply")
+            }
+            val expected = when (auth) {
+                is Auth.Device -> auth.serverId
+                is Auth.Pair -> auth.serverId
+            }
+            if (expected != null && !expected.contentEquals(challenge.serverId)) throw WrongServerException()
+
+            // Keys, then everything encrypted.
+            val (purpose, ikm) = when (auth) {
+                is Auth.Device -> Crypto.Purpose.Connect to auth.secret
+                is Auth.Pair -> Crypto.Purpose.Pair to auth.code.toByteArray(Charsets.US_ASCII)
+            }
+            val keys = Crypto.deriveSessionKeys(purpose, ikm, clientNonce, challenge.nonce, challenge.serverId)
+            val tx = Crypto.FrameCipher.clientToServer(keys)
+            val rx = Crypto.FrameCipher.serverToClient(keys)
+            output.writeFrame(tx.seal(ClientMsg.Ready.encode()))
+
+            var paired: PairResult? = null
+            val welcome: ServerMsg.Welcome
+            while (true) {
+                // The server hangs up if our key was wrong.
+                val sealed = try {
+                    input.readFrame()
+                } catch (e: EOFException) {
+                    throw AuthFailedException()
+                }
+                val msg = try {
+                    ServerMsg.decode(rx.open(sealed))
+                } catch (e: Crypto.CryptoException) {
+                    throw AuthFailedException()
+                }
+                when (msg) {
+                    is ServerMsg.Paired -> paired = PairResult(
+                        serverId = Crypto.hex(challenge.serverId),
+                        serverName = "",
+                        deviceId = Crypto.hex(msg.deviceId),
+                        secret = Crypto.hex(msg.secret),
+                    )
+                    is ServerMsg.Welcome -> {
+                        welcome = msg
+                        break
+                    }
+                    else -> throw ProtocolException("unexpected message $msg")
+                }
             }
 
             val udp = DatagramSocket()
@@ -163,7 +242,11 @@ class RemoteClient(private val scope: CoroutineScope) {
 
             // Child of the caller's scope, so closing the app cancels the workers.
             val job = Job(parent = scope.coroutineContext[Job])
-            return Connection(tcp, udp, input, output, welcome.sessionId, welcome.serverName, job)
+            val conn = Connection(
+                tcp, udp, input, output, tx, rx, Crypto.DatagramCipher(keys),
+                welcome.sessionId, welcome.serverName, job,
+            )
+            return conn to paired?.copy(serverName = welcome.serverName)
         } catch (e: Exception) {
             runCatching { tcp.close() }
             throw e
@@ -171,24 +254,22 @@ class RemoteClient(private val scope: CoroutineScope) {
     }
 
     private fun startWorkers(conn: Connection) {
-        val input = conn.input
-        val output = conn.output
         val io = scope.coroutineContext + conn.job + Dispatchers.IO
         val pingSentAt = ConcurrentHashMap<Int, Long>()
 
-        // TCP writer: buttons and pings, in order.
+        // TCP writer: buttons, keys, text and pings, in order.
         CoroutineScope(io).launch {
             failOnError(conn) {
-                for (msg in conn.reliable) output.writeFrame(msg)
+                for (msg in conn.reliable) conn.output.writeFrame(conn.tx.seal(msg.encode()))
             }
         }
-        // UDP writer: movement and scroll.
+        // UDP writer: movement, scroll, controller.
         CoroutineScope(io).launch {
             failOnError(conn) {
-                var seq = 0
+                var counter = 0L
                 for (msg in conn.lossy) {
-                    seq++
-                    val data = Protocol.datagram(conn.sessionId, seq, msg)
+                    counter++
+                    val data = Protocol.datagram(conn.udpCipher, conn.sessionId, counter, msg)
                     conn.udp.send(DatagramPacket(data, data.size))
                 }
             }
@@ -207,7 +288,7 @@ class RemoteClient(private val scope: CoroutineScope) {
         CoroutineScope(io).launch {
             failOnError(conn) {
                 while (isActive) {
-                    val msg = ServerMsg.decode(input.readFrame())
+                    val msg = ServerMsg.decode(conn.rx.open(conn.input.readFrame()))
                     if (msg is ServerMsg.Pong) {
                         val sent = pingSentAt.remove(msg.nonce) ?: continue
                         val rtt = (System.nanoTime() - sent) / 1_000_000.0
@@ -233,35 +314,48 @@ class RemoteClient(private val scope: CoroutineScope) {
                 connection = null
                 conn.job.cancel()
                 conn.close()
-                _state.value = ConnectionState.Disconnected(describe(e))
+                _state.value = ConnectionState.Disconnected(
+                    when (e) {
+                        is SocketTimeoutException -> "Lost the connection to the PC"
+                        is EOFException -> "The PC closed the connection"
+                        else -> e.message ?: "Connection error"
+                    },
+                )
             }
         }
     }
 
-    private fun describe(e: Exception): String = when (e) {
-        is RejectedException -> when (e.reason) {
-            RejectReason.BadToken -> "Wrong token"
-            RejectReason.VersionMismatch -> "App and PC server versions don't match"
-            else -> "Server rejected the connection"
-        }
-        is SocketTimeoutException ->
-            "Connection timed out. Check the address, and that the phone and PC are on the same network."
-        is java.net.ConnectException -> "Couldn't reach the PC. Is the server running and on the same Wi-Fi?"
-        is java.net.UnknownHostException -> "Unknown host"
-        is EOFException -> "PC closed the connection"
-        is ProtocolException -> "Protocol error: ${e.message}"
-        is IOException -> e.message ?: "Network error"
-        else -> e.toString()
+    private fun describe(e: Exception, auth: Auth): Outcome.Failed = when (e) {
+        is RejectedException -> Outcome.Failed(
+            when (e.reason) {
+                RejectReason.UnknownDevice -> "This PC doesn't know this phone any more. Pair again."
+                RejectReason.NotPairing -> "Pairing isn't open on the PC. Type p in the server, or use its tray icon."
+                RejectReason.VersionMismatch -> "The app and the PC server are different versions. Update both."
+                else -> "The PC refused the connection."
+            },
+            tryOtherAddresses = false,
+        )
+        is WrongServerException -> Outcome.Failed("That address is a different PC than the one paired.", true)
+        is AuthFailedException -> Outcome.Failed(
+            if (auth is Auth.Pair) "Wrong pairing code, or it expired. Get a new one on the PC."
+            else "The PC didn't accept this phone's key. Pair again.",
+            tryOtherAddresses = false,
+        )
+        is SocketTimeoutException -> Outcome.Failed("The PC didn't answer.", true)
+        is java.net.ConnectException -> Outcome.Failed("Couldn't reach the PC. Is the server running?", true)
+        is java.net.UnknownHostException -> Outcome.Failed("Unknown address.", true)
+        is java.net.NoRouteToHostException -> Outcome.Failed("No route to the PC. Same network?", true)
+        is ProtocolException -> Outcome.Failed("Protocol error: ${e.message}", false)
+        is IOException -> Outcome.Failed(e.message ?: "Network error", true)
+        else -> Outcome.Failed(e.toString(), false)
     }
-
-    private class RejectedException(val reason: RejectReason) : Exception("rejected: $reason")
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 3000
         private const val HANDSHAKE_TIMEOUT_MS = 5000
 
-        private fun OutputStream.writeFrame(msg: ClientMsg) {
-            write(Protocol.frame(msg.encode()))
+        private fun OutputStream.writeFrame(body: ByteArray) {
+            write(Protocol.frame(body))
             flush()
         }
 

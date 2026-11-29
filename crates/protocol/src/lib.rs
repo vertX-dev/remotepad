@@ -7,23 +7,31 @@
 //! Two transports carry the same messages:
 //! - **TCP** frames: `[u16 length][body]`, for anything that must arrive
 //!   (handshake, heartbeat, button presses).
-//! - **UDP** datagrams: `[magic "RP"][u64 session id][u32 seq][body]`, for
-//!   high-rate data where a lost packet doesn't matter (mouse movement, scroll).
+//! - **UDP** datagrams: `[magic "RP"][u64 session id][u64 counter][encrypted body]`,
+//!   for high-rate data where a lost packet doesn't matter (mouse movement, scroll).
+//!
+//! After the handshake every TCP frame and every datagram is encrypted with
+//! AES-256-GCM; see [`crypto`].
 
 #[cfg(feature = "tokio")]
 pub mod io;
+pub mod crypto;
 pub mod keys;
 
 /// Bumped on any incompatible change to the wire format.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Default port. The server listens on this number for both TCP and UDP.
 pub const DEFAULT_PORT: u16 = 47800;
 /// Largest TCP frame body a peer may send.
 pub const MAX_FRAME_LEN: usize = 1024;
 /// First two bytes of every UDP datagram.
 pub const UDP_MAGIC: [u8; 2] = *b"RP";
-/// Size of the UDP header that precedes the message body.
-pub const UDP_HEADER_LEN: usize = 2 + 8 + 4;
+/// Size of the UDP header that precedes the encrypted body.
+pub const UDP_HEADER_LEN: usize = 2 + 8 + 8;
+/// Discovery: a phone broadcasts this to the server port; servers answer
+/// with a [`DiscoveryReply`].
+pub const DISCOVERY_QUERY: [u8; 4] = *b"RDQ1";
+const DISCOVERY_REPLY_MAGIC: [u8; 4] = *b"RDR1";
 /// Clients send a `Ping` this often.
 pub const HEARTBEAT_INTERVAL_MS: u64 = 1000;
 /// The server drops a session that has sent nothing over TCP for this long,
@@ -37,6 +45,7 @@ pub const SCROLL_UNITS_PER_NOTCH: i16 = 120;
 mod client_type {
     pub const HELLO: u8 = 0x01;
     pub const PING: u8 = 0x02;
+    pub const READY: u8 = 0x03;
     pub const MOUSE_MOVE: u8 = 0x10;
     pub const MOUSE_BUTTON: u8 = 0x11;
     pub const SCROLL: u8 = 0x12;
@@ -50,6 +59,17 @@ mod server_type {
     pub const WELCOME: u8 = 0x81;
     pub const PONG: u8 = 0x82;
     pub const REJECT: u8 = 0x83;
+    pub const CHALLENGE: u8 = 0x84;
+    pub const PAIRED: u8 = 0x85;
+}
+
+/// What a connection is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelloMode {
+    /// A paired device connecting with its secret.
+    Connect,
+    /// A new device pairing with a pairing code.
+    Pair,
 }
 
 /// Complete state of a virtual Xbox-style controller. Sent as a snapshot,
@@ -150,12 +170,17 @@ impl MouseButton {
 /// Messages sent by the phone (or test client) to the PC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMsg {
-    /// First message on a new TCP connection.
+    /// First message on a new TCP connection (plaintext).
     Hello {
         version: u16,
-        token: String,
+        mode: HelloMode,
+        /// The device's id when connecting; zeros when pairing.
+        device_id: crypto::Id,
+        nonce: crypto::HandshakeNonce,
         device_name: String,
     },
+    /// First encrypted message: proves the client derived the same keys.
+    Ready,
     /// Heartbeat. The server answers with `Pong` carrying the same nonce.
     Ping { nonce: u32 },
     /// Relative pointer movement in pixels. Positive x = right, positive y = down.
@@ -190,7 +215,17 @@ impl ClientMsg {
 /// Messages sent by the PC to the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
-    /// Handshake accepted. UDP datagrams must carry `session_id`.
+    /// Reply to Hello (plaintext): the server's id and its half of the nonces.
+    Challenge {
+        server_id: crypto::Id,
+        nonce: crypto::HandshakeNonce,
+    },
+    /// Pairing succeeded: the device's id and long-term secret (encrypted).
+    Paired {
+        device_id: crypto::Id,
+        secret: crypto::Secret,
+    },
+    /// Handshake complete (encrypted). UDP datagrams must carry `session_id`.
     Welcome {
         version: u16,
         session_id: u64,
@@ -204,25 +239,31 @@ pub enum ServerMsg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectReason {
-    BadToken,
     VersionMismatch,
     Protocol,
+    /// Connect with a device id the server doesn't know (unpaired, or the
+    /// server's pairings were reset).
+    UnknownDevice,
+    /// Pair while the server isn't accepting new phones.
+    NotPairing,
 }
 
 impl RejectReason {
     fn to_u8(self) -> u8 {
         match self {
-            RejectReason::BadToken => 1,
             RejectReason::VersionMismatch => 2,
             RejectReason::Protocol => 3,
+            RejectReason::UnknownDevice => 4,
+            RejectReason::NotPairing => 5,
         }
     }
 
     fn from_u8(v: u8) -> Result<Self, DecodeError> {
         Ok(match v {
-            1 => RejectReason::BadToken,
             2 => RejectReason::VersionMismatch,
             3 => RejectReason::Protocol,
+            4 => RejectReason::UnknownDevice,
+            5 => RejectReason::NotPairing,
             _ => return Err(DecodeError::BadValue("reject reason")),
         })
     }
@@ -238,6 +279,8 @@ pub enum DecodeError {
     BadValue(&'static str),
     BadUtf8,
     BadMagic,
+    /// Decryption failed: wrong key, or the data was tampered with.
+    Crypto,
 }
 
 impl std::fmt::Display for DecodeError {
@@ -249,6 +292,7 @@ impl std::fmt::Display for DecodeError {
             DecodeError::BadValue(what) => write!(f, "invalid {what}"),
             DecodeError::BadUtf8 => write!(f, "string is not valid UTF-8"),
             DecodeError::BadMagic => write!(f, "not a RemotePad datagram"),
+            DecodeError::Crypto => write!(f, "decryption failed"),
         }
     }
 }
@@ -275,6 +319,9 @@ impl Writer<'_> {
     }
     fn u64(&mut self, v: u64) {
         self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn bytes(&mut self, v: &[u8]) {
+        self.0.extend_from_slice(v);
     }
     /// `[u8 length][UTF-8 bytes]`. Longer strings are cut at a char boundary.
     fn str(&mut self, s: &str) {
@@ -313,6 +360,9 @@ impl<'a> Reader<'a> {
     fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
     }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        Ok(self.take(N)?.try_into().unwrap())
+    }
     fn bool(&mut self) -> Result<bool, DecodeError> {
         match self.u8()? {
             0 => Ok(false),
@@ -344,14 +394,22 @@ impl ClientMsg {
         match self {
             ClientMsg::Hello {
                 version,
-                token,
+                mode,
+                device_id,
+                nonce,
                 device_name,
             } => {
                 w.u8(client_type::HELLO);
                 w.u16(*version);
-                w.str(token);
+                w.u8(match mode {
+                    HelloMode::Connect => 1,
+                    HelloMode::Pair => 2,
+                });
+                w.bytes(device_id);
+                w.bytes(nonce);
                 w.str(device_name);
             }
+            ClientMsg::Ready => w.u8(client_type::READY),
             ClientMsg::Ping { nonce } => {
                 w.u8(client_type::PING);
                 w.u32(*nonce);
@@ -405,9 +463,16 @@ impl ClientMsg {
         let msg = match r.u8()? {
             client_type::HELLO => ClientMsg::Hello {
                 version: r.u16()?,
-                token: r.str()?,
+                mode: match r.u8()? {
+                    1 => HelloMode::Connect,
+                    2 => HelloMode::Pair,
+                    _ => return Err(DecodeError::BadValue("hello mode")),
+                },
+                device_id: r.array()?,
+                nonce: r.array()?,
                 device_name: r.str()?,
             },
+            client_type::READY => ClientMsg::Ready,
             client_type::PING => ClientMsg::Ping { nonce: r.u32()? },
             client_type::MOUSE_MOVE => ClientMsg::MouseMove {
                 dx: r.i16()?,
@@ -462,6 +527,16 @@ impl ServerMsg {
                 w.u8(server_type::PONG);
                 w.u32(*nonce);
             }
+            ServerMsg::Challenge { server_id, nonce } => {
+                w.u8(server_type::CHALLENGE);
+                w.bytes(server_id);
+                w.bytes(nonce);
+            }
+            ServerMsg::Paired { device_id, secret } => {
+                w.u8(server_type::PAIRED);
+                w.bytes(device_id);
+                w.bytes(secret);
+            }
             ServerMsg::Reject { reason } => {
                 w.u8(server_type::REJECT);
                 w.u8(reason.to_u8());
@@ -485,6 +560,14 @@ impl ServerMsg {
                 server_name: r.str()?,
             },
             server_type::PONG => ServerMsg::Pong { nonce: r.u32()? },
+            server_type::CHALLENGE => ServerMsg::Challenge {
+                server_id: r.array()?,
+                nonce: r.array()?,
+            },
+            server_type::PAIRED => ServerMsg::Paired {
+                device_id: r.array()?,
+                secret: r.array()?,
+            },
             server_type::REJECT => ServerMsg::Reject {
                 reason: RejectReason::from_u8(r.u8()?)?,
             },
@@ -510,32 +593,83 @@ pub fn frame(body: &[u8]) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UdpHeader {
     pub session_id: u64,
-    /// Increments by one per datagram sent. Lets the server spot loss and,
-    /// for state snapshots (gamepad, later), drop packets that arrive late.
-    pub seq: u32,
+    /// Goes up by one per datagram sent. Doubles as the encryption nonce, so
+    /// it must never repeat within a session.
+    pub counter: u64,
 }
 
-pub fn encode_datagram(header: UdpHeader, msg: &ClientMsg) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(UDP_HEADER_LEN + 8);
-    buf.extend_from_slice(&UDP_MAGIC);
-    let mut w = Writer(&mut buf);
-    w.u64(header.session_id);
-    w.u32(header.seq);
-    msg.encode_into(&mut buf);
-    buf
-}
-
-pub fn decode_datagram(data: &[u8]) -> Result<(UdpHeader, ClientMsg), DecodeError> {
-    let mut r = Reader(data);
-    if r.take(2)? != UDP_MAGIC {
-        return Err(DecodeError::BadMagic);
+impl UdpHeader {
+    pub fn encode(&self) -> [u8; UDP_HEADER_LEN] {
+        let mut out = [0u8; UDP_HEADER_LEN];
+        out[..2].copy_from_slice(&UDP_MAGIC);
+        out[2..10].copy_from_slice(&self.session_id.to_be_bytes());
+        out[10..].copy_from_slice(&self.counter.to_be_bytes());
+        out
     }
-    let header = UdpHeader {
-        session_id: r.u64()?,
-        seq: r.u32()?,
-    };
-    let msg = ClientMsg::decode(r.0)?;
-    Ok((header, msg))
+
+    /// Reads the cleartext header (to find the session's key).
+    pub fn decode(data: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = Reader(data);
+        if r.take(2)? != UDP_MAGIC {
+            return Err(DecodeError::BadMagic);
+        }
+        Ok(UdpHeader {
+            session_id: r.u64()?,
+            counter: r.u64()?,
+        })
+    }
+}
+
+/// `[header][AES-GCM(message body)]`, with the header authenticated.
+pub fn seal_datagram(cipher: &crypto::DatagramCipher, header: UdpHeader, msg: &ClientMsg) -> Vec<u8> {
+    let h = header.encode();
+    let mut out = h.to_vec();
+    out.extend_from_slice(&cipher.seal(header.counter, &h, &msg.encode()));
+    out
+}
+
+pub fn open_datagram(cipher: &crypto::DatagramCipher, data: &[u8]) -> Result<(UdpHeader, ClientMsg), DecodeError> {
+    let header = UdpHeader::decode(data)?;
+    let (h, ct) = data.split_at(UDP_HEADER_LEN);
+    let body = cipher.open(header.counter, h, ct).map_err(|_| DecodeError::Crypto)?;
+    Ok((header, ClientMsg::decode(&body)?))
+}
+
+/// A server's answer to [`DISCOVERY_QUERY`] (plaintext; nothing secret).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryReply {
+    pub version: u16,
+    pub server_id: crypto::Id,
+    pub tcp_port: u16,
+    pub name: String,
+}
+
+impl DiscoveryReply {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + self.name.len());
+        let mut w = Writer(&mut out);
+        w.bytes(&DISCOVERY_REPLY_MAGIC);
+        w.u16(self.version);
+        w.bytes(&self.server_id);
+        w.u16(self.tcp_port);
+        w.str(&self.name);
+        out
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = Reader(data);
+        if r.take(4)? != DISCOVERY_REPLY_MAGIC {
+            return Err(DecodeError::BadMagic);
+        }
+        let reply = DiscoveryReply {
+            version: r.u16()?,
+            server_id: r.array()?,
+            tcp_port: r.u16()?,
+            name: r.str()?,
+        };
+        r.finish()?;
+        Ok(reply)
+    }
 }
 
 #[cfg(test)]
@@ -546,9 +680,19 @@ mod tests {
         let mut v = vec![
             ClientMsg::Hello {
                 version: PROTOCOL_VERSION,
-                token: "abc123".into(),
+                mode: HelloMode::Connect,
+                device_id: [0xAB; 16],
+                nonce: [0x5A; 16],
                 device_name: "Pixel 8 — test".into(),
             },
+            ClientMsg::Hello {
+                version: PROTOCOL_VERSION,
+                mode: HelloMode::Pair,
+                device_id: [0; 16],
+                nonce: [1; 16],
+                device_name: String::new(),
+            },
+            ClientMsg::Ready,
             ClientMsg::Ping { nonce: 0xDEADBEEF },
             ClientMsg::MouseMove { dx: -5, dy: 32000 },
             ClientMsg::Scroll { dx: 0, dy: -120 },
@@ -590,9 +734,12 @@ mod tests {
                 server_name: "desktop".into(),
             },
             ServerMsg::Pong { nonce: 7 },
-            ServerMsg::Reject { reason: RejectReason::BadToken },
+            ServerMsg::Challenge { server_id: [3; 16], nonce: [4; 16] },
+            ServerMsg::Paired { device_id: [5; 16], secret: [6; 32] },
             ServerMsg::Reject { reason: RejectReason::VersionMismatch },
             ServerMsg::Reject { reason: RejectReason::Protocol },
+            ServerMsg::Reject { reason: RejectReason::UnknownDevice },
+            ServerMsg::Reject { reason: RejectReason::NotPairing },
         ];
         for msg in msgs {
             assert_eq!(ServerMsg::decode(&msg.encode()), Ok(msg));
@@ -630,7 +777,9 @@ mod tests {
         let long = "é".repeat(200); // 400 bytes
         let msg = ClientMsg::Hello {
             version: 1,
-            token: String::new(),
+            mode: HelloMode::Connect,
+            device_id: [0; 16],
+            nonce: [0; 16],
             device_name: long,
         };
         match ClientMsg::decode(&msg.encode()).unwrap() {
@@ -654,24 +803,56 @@ mod tests {
             ClientMsg::Gamepad(g).encode(),
             [0x30, 0x10, 0x01, 0x00, 0x01, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0xFF, 0x00]
         );
-        let dgram = encode_datagram(
-            UdpHeader { session_id: 0x0102030405060708, seq: 3 },
-            &ClientMsg::Scroll { dx: 0, dy: 120 },
-        );
         assert_eq!(
-            dgram,
-            [b'R', b'P', 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 3, 0x12, 0, 0, 0, 120]
+            UdpHeader { session_id: 0x0102030405060708, counter: 3 }.encode(),
+            [b'R', b'P', 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 3]
         );
+        let hello = ClientMsg::Hello {
+            version: 4,
+            mode: HelloMode::Pair,
+            device_id: [0; 16],
+            nonce: [0x11; 16],
+            device_name: "P".into(),
+        };
+        let mut expected = vec![0x01, 0x00, 0x04, 0x02];
+        expected.extend([0u8; 16]);
+        expected.extend([0x11u8; 16]);
+        expected.extend([1, b'P']);
+        assert_eq!(hello.encode(), expected);
+        let reply = DiscoveryReply { version: 4, server_id: [0xEE; 16], tcp_port: 47800, name: "pc".into() };
+        let mut expected = b"RDR1".to_vec();
+        expected.extend([0x00, 0x04]);
+        expected.extend([0xEEu8; 16]);
+        expected.extend([0xBA, 0xB8, 2, b'p', b'c']);
+        assert_eq!(reply.encode(), expected);
     }
 
     #[test]
-    fn datagram_roundtrip_and_bad_magic() {
-        let header = UdpHeader { session_id: 42, seq: 9 };
+    fn encrypted_datagrams_round_trip_and_reject_forgeries() {
+        let keys = crypto::derive_session_keys(crypto::KeyPurpose::Connect, &[9; 32], &[1; 16], &[2; 16], &[3; 16]);
+        let cipher = crypto::DatagramCipher::new(&keys);
+        let header = UdpHeader { session_id: 42, counter: 9 };
         let msg = ClientMsg::MouseMove { dx: 3, dy: 4 };
-        let bytes = encode_datagram(header, &msg);
-        assert_eq!(decode_datagram(&bytes), Ok((header, msg)));
+        let bytes = seal_datagram(&cipher, header, &msg);
+        assert_eq!(bytes.len(), UDP_HEADER_LEN + 5 + crypto::TAG_LEN);
+        assert_eq!(open_datagram(&cipher, &bytes), Ok((header, msg)));
+        // Changing the session id or counter in the header breaks authentication.
+        let mut forged = bytes.clone();
+        forged[9] ^= 1;
+        assert_eq!(open_datagram(&cipher, &forged), Err(DecodeError::Crypto));
         let mut bad = bytes.clone();
         bad[0] = b'X';
-        assert_eq!(decode_datagram(&bad), Err(DecodeError::BadMagic));
+        assert_eq!(open_datagram(&cipher, &bad), Err(DecodeError::BadMagic));
+        let other = crypto::DatagramCipher::new(&crypto::derive_session_keys(
+            crypto::KeyPurpose::Connect, &[8; 32], &[1; 16], &[2; 16], &[3; 16],
+        ));
+        assert_eq!(open_datagram(&other, &bytes), Err(DecodeError::Crypto));
+    }
+
+    #[test]
+    fn discovery_reply_round_trip() {
+        let r = DiscoveryReply { version: 4, server_id: [1; 16], tcp_port: 1234, name: "desk".into() };
+        assert_eq!(DiscoveryReply::decode(&r.encode()), Ok(r));
+        assert_eq!(DiscoveryReply::decode(b"RDQ1"), Err(DecodeError::BadMagic));
     }
 }

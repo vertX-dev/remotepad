@@ -31,6 +31,23 @@ class KeyCaptureView(context: Context) : View(context) {
         isFocusableInTouchMode = true
     }
 
+    /**
+     * Sends typing to [keyboard] (which also releases its one-shot modifiers);
+     * modifier keys from a hardware keyboard go straight to [rawKey].
+     */
+    fun bind(keyboard: KeyboardController, rawKey: (usage: Int, pressed: Boolean) -> Unit) {
+        onText = { keyboard.type(it) }
+        onBackspace = { n -> repeat(n) { keyboard.tapKey(Keys.BACKSPACE) } }
+        onForwardDelete = { n -> repeat(n) { keyboard.tapKey(Keys.DELETE) } }
+        onKey = { usage, pressed ->
+            when {
+                Keys.isModifier(usage) -> rawKey(usage, pressed)
+                pressed -> keyboard.keyDown(usage)
+                else -> keyboard.keyUp(usage)
+            }
+        }
+    }
+
     fun showKeyboard() {
         requestFocus()
         post { imm?.showSoftInput(this, 0) }

@@ -22,22 +22,23 @@ class ProtocolTest {
     }
 
     @Test
-    fun datagramMatchesRust() {
-        val dgram = Protocol.datagram(0x0102030405060708, 3, ClientMsg.Scroll(0, 120))
+    fun datagramHeaderMatchesRust() {
+        val keys = Crypto.deriveSessionKeys(Crypto.Purpose.Connect, ByteArray(32) { 9 }, ByteArray(16) { 1 }, ByteArray(16) { 2 }, ByteArray(16) { 3 })
+        val dgram = Protocol.datagram(Crypto.DatagramCipher(keys), 0x0102030405060708, 3, ClientMsg.Scroll(0, 120))
         assertArrayEquals(
-            bytes('R'.code, 'P'.code, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 3, 0x12, 0, 0, 0, 120),
-            dgram,
+            bytes('R'.code, 'P'.code, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 3),
+            dgram.copyOf(Protocol.UDP_HEADER_LEN),
         )
+        assertEquals(Protocol.UDP_HEADER_LEN + 5 + Crypto.TAG_LEN, dgram.size)
     }
 
     @Test
     fun buttonAndHello() {
         assertArrayEquals(bytes(0x11, 1, 1), ClientMsg.Button(MouseButton.Right, true).encode())
         assertArrayEquals(bytes(0x11, 4, 0), ClientMsg.Button(MouseButton.Forward, false).encode())
-        assertArrayEquals(
-            bytes(0x01, 0x00, 0x01, 2, 'a'.code, 'b'.code, 1, 'P'.code),
-            ClientMsg.Hello(1, "ab", "P").encode(),
-        )
+        val hello = ClientMsg.Hello(4, HelloMode.Pair, ByteArray(16), ByteArray(16) { 0x11 }, "P").encode()
+        assertArrayEquals(bytes(0x01, 0x00, 0x04, 0x02) + ByteArray(16) + ByteArray(16) { 0x11 } + bytes(1, 'P'.code), hello)
+        assertArrayEquals(bytes(0x03), ClientMsg.Ready.encode())
     }
 
     @Test
@@ -79,7 +80,13 @@ class ProtocolTest {
         )
         assertEquals(ServerMsg.Welcome(1, 0x0102030405060708, 47800, "arch"), ServerMsg.decode(welcome))
         assertEquals(ServerMsg.Pong(7), ServerMsg.decode(bytes(0x82, 0, 0, 0, 7)))
-        assertEquals(ServerMsg.Reject(RejectReason.BadToken), ServerMsg.decode(bytes(0x83, 1)))
+        assertEquals(ServerMsg.Reject(RejectReason.UnknownDevice), ServerMsg.decode(bytes(0x83, 4)))
+        assertEquals(ServerMsg.Reject(RejectReason.NotPairing), ServerMsg.decode(bytes(0x83, 5)))
+        val challenge = ServerMsg.decode(bytes(0x84) + ByteArray(16) { 3 } + ByteArray(16) { 4 }) as ServerMsg.Challenge
+        assertArrayEquals(ByteArray(16) { 3 }, challenge.serverId)
+        assertArrayEquals(ByteArray(16) { 4 }, challenge.nonce)
+        val paired = ServerMsg.decode(bytes(0x85) + ByteArray(16) { 5 } + ByteArray(32) { 6 }) as ServerMsg.Paired
+        assertArrayEquals(ByteArray(32) { 6 }, paired.secret)
     }
 
     @Test(expected = ProtocolException::class)

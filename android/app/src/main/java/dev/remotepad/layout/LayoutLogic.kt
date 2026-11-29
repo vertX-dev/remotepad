@@ -31,7 +31,8 @@ fun applyAction(action: ButtonAction, pressed: Boolean, sink: ControlSink) {
         is ButtonAction.Pad -> sink.padButton(action.button, pressed)
         is ButtonAction.Trigger -> sink.padTrigger(action.left, pressed)
         is ButtonAction.Text -> if (pressed) sink.text(action.text)
-        ButtonAction.None -> {}
+        // Handled by the screen (it owns the phone keyboard), not sent anywhere.
+        ButtonAction.OpenKeyboard, ButtonAction.None -> {}
     }
 }
 
@@ -123,6 +124,7 @@ fun Control.displayLabel(): String = label.ifBlank {
             is ButtonAction.Pad -> PAD_NAMES[a.button] ?: "Pad"
             is ButtonAction.Trigger -> if (a.left) "LT" else "RT"
             is ButtonAction.Text -> "“${a.text.take(12)}”"
+            ButtonAction.OpenKeyboard -> "⌨"
             ButtonAction.None -> "?"
         }
         ControlType.Stick -> when (stick) {
@@ -131,6 +133,7 @@ fun Control.displayLabel(): String = label.ifBlank {
             StickMode.Mouse -> "Mouse"
             StickMode.Wasd -> "WASD"
             StickMode.Arrows -> "Arrows"
+            StickMode.Custom -> ""
         }
         ControlType.DPad -> ""
         ControlType.Touchpad -> "Touchpad"

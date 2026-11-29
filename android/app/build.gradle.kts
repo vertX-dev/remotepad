@@ -34,9 +34,9 @@ android {
     testOptions {
         unitTests.all {
             // RemoteClientServerTest talks to a real server when these are set
-            // (e.g. REMOTEPAD_SERVER=127.0.0.1:47800 REMOTEPAD_TOKEN=...).
+            // (REMOTEPAD_SERVER=127.0.0.1:47800, REMOTEPAD_PAIR_CODE=the code it shows).
             it.environment("REMOTEPAD_SERVER", System.getenv("REMOTEPAD_SERVER") ?: "")
-            it.environment("REMOTEPAD_TOKEN", System.getenv("REMOTEPAD_TOKEN") ?: "")
+            it.environment("REMOTEPAD_PAIR_CODE", System.getenv("REMOTEPAD_PAIR_CODE") ?: "")
             it.outputs.upToDateWhen { false }
             it.testLogging {
                 events("passed", "skipped", "failed", "standardOut")
@@ -56,6 +56,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.play.services.code.scanner)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

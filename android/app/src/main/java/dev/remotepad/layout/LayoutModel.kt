@@ -18,9 +18,35 @@ data class Layout(
 @Serializable
 enum class ControlType { Button, Stick, DPad, Touchpad }
 
-/** What a stick does. */
+/** What a stick does. [Custom] uses the control's [Control.zones]. */
 @Serializable
-enum class StickMode { LeftStick, RightStick, Mouse, Wasd, Arrows }
+enum class StickMode { LeftStick, RightStick, Mouse, Wasd, Arrows, Custom }
+
+/**
+ * Part of a custom stick: while the stick points into this slice of the
+ * circle, [usages] are held. Angles in degrees, 0 = right, 90 = up.
+ * Distances are 0 (center) to 1 (full push). Zones may overlap; then the
+ * keys of all of them are held (that's how diagonals work).
+ */
+@Serializable
+data class StickZone(
+    val usages: List<Int>,
+    val angle: Float,
+    val width: Float,
+    val minDist: Float = 0.25f,
+    val maxDist: Float = 1f,
+)
+
+/**
+ * A spot the stick snaps to when dragged within [radius] of it, and stays at
+ * (locked) if released there. Touching the stick again unlocks it.
+ */
+@Serializable
+data class LockPoint(
+    val angle: Float,
+    val distance: Float = 1f,
+    val radius: Float = 0.2f,
+)
 
 /** What a D-pad does. */
 @Serializable
@@ -45,6 +71,12 @@ data class Control(
     val dpad: DPadMode = DPadMode.Gamepad,
     /** Stick in Mouse mode: pointer speed multiplier. */
     val speed: Float = 1f,
+    /** Stick in Custom mode: the key zones. */
+    val zones: List<StickZone> = emptyList(),
+    /** Stick: points it snaps and locks to. */
+    val locks: List<LockPoint> = emptyList(),
+    /** Stick: the center goes where the thumb lands (else it's fixed in the middle). */
+    val floating: Boolean = true,
 )
 
 @Serializable
@@ -76,6 +108,11 @@ sealed interface ButtonAction {
     @Serializable
     @SerialName("text")
     data class Text(val text: String) : ButtonAction
+
+    /** Shows or hides the phone keyboard; typing goes to the PC. */
+    @Serializable
+    @SerialName("keyboard")
+    data object OpenKeyboard : ButtonAction
 }
 
 fun newId(): String = UUID.randomUUID().toString()

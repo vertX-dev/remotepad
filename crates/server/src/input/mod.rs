@@ -51,7 +51,7 @@ impl InputCmd {
             ClientMsg::Key { usage, pressed } => Some(InputCmd::Key { usage, pressed }),
             ClientMsg::Text { text } => Some(InputCmd::Text(text)),
             ClientMsg::Gamepad(state) => Some(InputCmd::Gamepad { session, state }),
-            ClientMsg::Hello { .. } | ClientMsg::Ping { .. } => None,
+            ClientMsg::Hello { .. } | ClientMsg::Ready | ClientMsg::Ping { .. } => None,
         }
     }
 }

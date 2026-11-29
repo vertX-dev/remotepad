@@ -35,6 +35,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,7 +43,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,7 +55,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import kotlin.math.hypot
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.remotepad.AppViewModel
@@ -64,7 +72,13 @@ import dev.remotepad.layout.DPadMode
 import dev.remotepad.layout.KeyNames
 import dev.remotepad.layout.Layout
 import dev.remotepad.layout.PAD_NAMES
+import dev.remotepad.layout.LockPoint
 import dev.remotepad.layout.StickMode
+import dev.remotepad.layout.StickPresets
+import dev.remotepad.layout.StickZone
+import dev.remotepad.layout.angleDiff
+import dev.remotepad.layout.angleOf
+import dev.remotepad.layout.position
 import dev.remotepad.layout.displayLabel
 import dev.remotepad.layout.newId
 import dev.remotepad.layout.snap
@@ -377,13 +391,24 @@ private fun PropertiesPanel(
                             "Moves mouse" to StickMode.Mouse,
                             "WASD keys" to StickMode.Wasd,
                             "Arrow keys" to StickMode.Arrows,
+                            "Custom keys" to StickMode.Custom,
                         ),
                         c.stick,
-                    ) { onChange(c.copy(stick = it)) }
+                    ) { mode ->
+                        // Start a custom stick from the WASD zones rather than empty.
+                        val zones = if (mode == StickMode.Custom && c.zones.isEmpty()) StickPresets.wasd() else c.zones
+                        onChange(c.copy(stick = mode, zones = zones))
+                    }
                     if (c.stick == StickMode.Mouse) {
                         Text("Mouse speed: %.1f×".format(c.speed))
                         Slider(value = c.speed, onValueChange = { onChange(c.copy(speed = it)) }, valueRange = 0.3f..3f)
                     }
+                    Section("Center")
+                    Chips(listOf("Follows your thumb" to true, "Fixed in the middle" to false), c.floating) {
+                        onChange(c.copy(floating = it))
+                    }
+                    if (c.stick == StickMode.Custom) ZoneEditor(c, onChange)
+                    LockEditor(c, onChange)
                 }
                 ControlType.DPad -> {
                     Section("Does")
@@ -425,7 +450,7 @@ private fun <T> Chips(options: List<Pair<String, T>>, selected: T?, onSelect: (T
     }
 }
 
-private enum class ActionKind { Key, Mouse, Controller, Text }
+private enum class ActionKind { Key, Mouse, Controller, Text, Keyboard }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -435,10 +460,17 @@ private fun ButtonSettings(c: Control, onChange: (Control) -> Unit) {
         is ButtonAction.Mouse -> ActionKind.Mouse
         is ButtonAction.Pad, is ButtonAction.Trigger -> ActionKind.Controller
         is ButtonAction.Text -> ActionKind.Text
+        ButtonAction.OpenKeyboard -> ActionKind.Keyboard
     }
     Section("Does")
     Chips(
-        listOf("Key" to ActionKind.Key, "Mouse" to ActionKind.Mouse, "Controller" to ActionKind.Controller, "Type text" to ActionKind.Text),
+        listOf(
+            "Key" to ActionKind.Key,
+            "Mouse" to ActionKind.Mouse,
+            "Controller" to ActionKind.Controller,
+            "Type text" to ActionKind.Text,
+            "Phone keyboard" to ActionKind.Keyboard,
+        ),
         kind,
     ) { k ->
         if (k != kind) onChange(
@@ -448,6 +480,7 @@ private fun ButtonSettings(c: Control, onChange: (Control) -> Unit) {
                     ActionKind.Mouse -> ButtonAction.Mouse(MouseButton.Left.wire)
                     ActionKind.Controller -> ButtonAction.Pad(dev.remotepad.protocol.Pad.A)
                     ActionKind.Text -> ButtonAction.Text("")
+                    ActionKind.Keyboard -> ButtonAction.OpenKeyboard
                 },
             ),
         )
@@ -456,38 +489,14 @@ private fun ButtonSettings(c: Control, onChange: (Control) -> Unit) {
     when (val a = c.action) {
         is ButtonAction.Keys, ButtonAction.None -> {
             val usages = (a as? ButtonAction.Keys)?.usages.orEmpty()
-            // Last key is the main one; anything before it are held modifiers.
-            val main = usages.lastOrNull()
-            val mods = usages.dropLast(1)
-            fun set(newMods: List<Int>, newMain: Int?) =
-                onChange(c.copy(action = ButtonAction.Keys(newMods + listOfNotNull(newMain))))
-            Text(
-                "Sends: " + if (usages.isEmpty()) "nothing yet" else KeyNames.comboLabel(usages),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Section("Hold with")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((label, usage) in listOf("Ctrl" to Keys.LEFT_CTRL, "Shift" to Keys.LEFT_SHIFT, "Alt" to Keys.LEFT_ALT, "Win" to Keys.LEFT_SUPER)) {
-                    FilterChip(
-                        selected = usage in mods,
-                        onClick = {
-                            val next = if (usage in mods) mods - usage else (mods + usage).sortedBy { MOD_ORDER.indexOf(it) }
-                            set(next, main)
-                        },
-                        label = { Text(label) },
-                    )
-                }
-            }
-            Section("Key")
-            for ((group, keys) in KeyNames.groups) {
-                Text(group, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (k in keys) {
-                        FilterChip(selected = k.usage == main, onClick = { set(mods, k.usage) }, label = { Text(k.label) })
-                    }
-                }
-            }
+            KeyComboPicker(usages) { onChange(c.copy(action = ButtonAction.Keys(it))) }
         }
+        ButtonAction.OpenKeyboard -> Text(
+            "Tap to show or hide the phone keyboard. Whatever you type goes to the PC. " +
+                "The keyboard covers the bottom of the layout while it's open.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         is ButtonAction.Mouse -> {
             Chips(MouseButton.entries.map { it.name to it.wire }, a.button) { onChange(c.copy(action = ButtonAction.Mouse(it))) }
         }
@@ -522,7 +531,7 @@ private fun ButtonSettings(c: Control, onChange: (Control) -> Unit) {
         }
     }
 
-    if (kind != ActionKind.Text) {
+    if (kind != ActionKind.Text && kind != ActionKind.Keyboard) {
         Section("When touched")
         Chips(listOf("Hold" to false, "Toggle on / off" to true), c.toggle) { onChange(c.copy(toggle = it)) }
     }
@@ -531,3 +540,196 @@ private fun ButtonSettings(c: Control, onChange: (Control) -> Unit) {
 }
 
 private val MOD_ORDER = listOf(Keys.LEFT_CTRL, Keys.LEFT_SHIFT, Keys.LEFT_ALT, Keys.LEFT_SUPER)
+
+/**
+ * Picks a key, optionally with held modifiers. The last usage is the main
+ * key; anything before it is a modifier held with it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeyComboPicker(usages: List<Int>, onChange: (List<Int>) -> Unit) {
+    val main = usages.lastOrNull()
+    val mods = usages.dropLast(1)
+    fun set(newMods: List<Int>, newMain: Int?) = onChange(newMods + listOfNotNull(newMain))
+    Text(
+        "Sends: " + if (usages.isEmpty()) "nothing yet" else KeyNames.comboLabel(usages),
+        style = MaterialTheme.typography.bodyLarge,
+    )
+    Section("Hold with")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((label, usage) in listOf("Ctrl" to Keys.LEFT_CTRL, "Shift" to Keys.LEFT_SHIFT, "Alt" to Keys.LEFT_ALT, "Win" to Keys.LEFT_SUPER)) {
+            FilterChip(
+                selected = usage in mods,
+                onClick = {
+                    val next = if (usage in mods) mods - usage else (mods + usage).sortedBy { MOD_ORDER.indexOf(it) }
+                    set(next, main)
+                },
+                label = { Text(label) },
+            )
+        }
+    }
+    Section("Key")
+    for ((group, keys) in KeyNames.groups) {
+        Text(group, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (k in keys) {
+                FilterChip(selected = k.usage == main, onClick = { set(mods, k.usage) }, label = { Text(k.label) })
+            }
+        }
+    }
+}
+
+/** "↑ up (90°)" style name for an angle. */
+private fun directionName(angle: Float): String {
+    val names = listOf("→ right", "↗ up-right", "↑ up", "↖ up-left", "← left", "↙ down-left", "↓ down", "↘ down-right")
+    val a = ((angle % 360f) + 360f) % 360f
+    val nearest = ((a + 22.5f) / 45f).toInt() % 8
+    return if (angleDiff(a, nearest * 45f) < 0.5f) names[nearest] else "${names[nearest]} (${a.roundToInt()}°)"
+}
+
+private fun roundTo(v: Float, step: Float) = (v / step).roundToInt() * step
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ZoneEditor(c: Control, onChange: (Control) -> Unit) {
+    var selected by remember(c.id) { mutableIntStateOf(0) }
+    val zones = c.zones
+    fun setZones(z: List<StickZone>) = onChange(c.copy(zones = z))
+
+    Section("Key zones")
+    Text(
+        "Each zone is a slice of the stick with its own keys. Where zones overlap, both " +
+            "zones' keys are held. Tap the circle to pick a zone.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    ZonePreview(zones, c.locks, selected, onSelect = { selected = it })
+    Text("Start from", style = MaterialTheme.typography.labelMedium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((name, make) in StickPresets.all) {
+            FilterChip(selected = false, onClick = { setZones(make()); selected = 0 }, label = { Text(name) })
+        }
+    }
+
+    zones.forEachIndexed { i, z ->
+        val isSelected = i == selected
+        Surface(
+            onClick = { selected = i },
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = if (isSelected) 4.dp else 0.dp,
+            border = if (isSelected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.tertiary) else null,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Zone ${i + 1}: ${if (z.usages.isEmpty()) "no key" else KeyNames.comboLabel(z.usages)}",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    "${directionName(z.angle)}, ${z.width.roundToInt()}° wide, " +
+                        "${(z.minDist * 100).roundToInt()}–${(z.maxDist * 100).roundToInt()}% push",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isSelected) {
+                    fun set(nz: StickZone) = setZones(zones.toMutableList().also { it[i] = nz })
+                    Text("Direction: ${directionName(z.angle)}")
+                    Slider(z.angle, { set(z.copy(angle = roundTo(it, 5f) % 360f)) }, valueRange = 0f..355f)
+                    Text("Width: ${z.width.roundToInt()}°")
+                    Slider(z.width, { set(z.copy(width = roundTo(it, 5f))) }, valueRange = 10f..360f)
+                    Text("Push distance: ${(z.minDist * 100).roundToInt()}% to ${(z.maxDist * 100).roundToInt()}%")
+                    RangeSlider(
+                        value = z.minDist..z.maxDist,
+                        onValueChange = { r ->
+                            val lo = roundTo(r.start, 0.05f)
+                            set(z.copy(minDist = lo, maxDist = roundTo(r.endInclusive, 0.05f).coerceAtLeast(lo + 0.05f)))
+                        },
+                        valueRange = 0f..1f,
+                    )
+                    KeyComboPicker(z.usages) { set(z.copy(usages = it)) }
+                    TextButton({
+                        setZones(zones.filterIndexed { j, _ -> j != i })
+                        selected = (i - 1).coerceAtLeast(0)
+                    }) { Text("Remove zone") }
+                }
+            }
+        }
+    }
+    OutlinedButton({
+        setZones(zones + StickZone(listOf(Keys.SPACE), angle = 90f, width = 90f))
+        selected = zones.size
+    }) { Text("+ Add zone") }
+}
+
+/** The stick's zones and lock points as a circle; tap to select a zone. */
+@Composable
+private fun ZonePreview(zones: List<StickZone>, locks: List<LockPoint>, selected: Int, onSelect: (Int) -> Unit) {
+    val measurer = rememberTextMeasurer()
+    val colors = MaterialTheme.colorScheme
+    val fill = colors.primary.copy(alpha = 0.22f)
+    val pick = colors.tertiary.copy(alpha = 0.55f)
+    val ring = colors.outline
+    val lockColor = colors.tertiary
+    val labelStyle = TextStyle(fontSize = 11.sp, color = colors.onSurface)
+    val currentZones by rememberUpdatedState(zones)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Canvas(
+            Modifier
+                .size(200.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { p ->
+                        val r = size.width / 2f * 0.92f
+                        val x = (p.x - size.width / 2f) / r
+                        val y = -(p.y - size.height / 2f) / r
+                        val d = hypot(x, y)
+                        val a = angleOf(x, y)
+                        val z = currentZones
+                        // The zone under the finger, else the one pointing closest.
+                        val hit = z.indices.filter {
+                            d >= z[it].minDist && d <= z[it].maxDist && angleDiff(a, z[it].angle) <= z[it].width / 2f
+                        }.minByOrNull { angleDiff(a, z[it].angle) }
+                            ?: z.indices.minByOrNull { angleDiff(a, z[it].angle) }
+                        hit?.let(onSelect)
+                    }
+                },
+        ) {
+            val r = size.width / 2f * 0.92f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(ring, radius = r, center = c, style = Stroke(1.5.dp.toPx()))
+            drawZones(zones, c, r, fill, measurer, labelStyle, highlight = selected, highlightColor = pick)
+            for (lock in locks) {
+                val (lx, ly) = lock.position()
+                drawCircle(lockColor, radius = lock.radius * r, center = c + Offset(lx * r, -ly * r), style = Stroke(2.dp.toPx()))
+            }
+            drawCircle(ring, radius = 3.dp.toPx(), center = c)
+        }
+    }
+}
+
+@Composable
+private fun LockEditor(c: Control, onChange: (Control) -> Unit) {
+    fun setLocks(l: List<LockPoint>) = onChange(c.copy(locks = l))
+    Section("Lock points")
+    Text(
+        "While dragging, the stick snaps to a lock point when it gets close. Let go there and it " +
+            "stays (keys or stick held) until you touch it again. Push up to lock = auto-run.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    c.locks.forEachIndexed { i, l ->
+        fun set(nl: LockPoint) = setLocks(c.locks.toMutableList().also { it[i] = nl })
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Lock ${i + 1}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton({ setLocks(c.locks.filterIndexed { j, _ -> j != i }) }) { Text("Remove") }
+            }
+            Text("Direction: ${directionName(l.angle)}")
+            Slider(l.angle, { set(l.copy(angle = roundTo(it, 5f) % 360f)) }, valueRange = 0f..355f)
+            Text("Distance: ${(l.distance * 100).roundToInt()}% push")
+            Slider(l.distance, { set(l.copy(distance = roundTo(it, 0.05f))) }, valueRange = 0.3f..1f)
+            Text("Snap area: ${(l.radius * 100).roundToInt()}%")
+            Slider(l.radius, { set(l.copy(radius = roundTo(it, 0.05f))) }, valueRange = 0.05f..0.4f)
+        }
+    }
+    OutlinedButton({ setLocks(c.locks + LockPoint(angle = 90f)) }) { Text("+ Add lock point") }
+}

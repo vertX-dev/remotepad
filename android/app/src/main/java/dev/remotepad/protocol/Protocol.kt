@@ -10,19 +10,23 @@ import java.nio.ByteOrder
  * Plain JVM code (no Android APIs) so it can be unit-tested on the PC.
  */
 object Protocol {
-    const val VERSION = 3
+    const val VERSION = 4
     const val DEFAULT_PORT = 47800
     const val MAX_FRAME_LEN = 1024
-    const val UDP_HEADER_LEN = 2 + 8 + 4
+    const val UDP_HEADER_LEN = 2 + 8 + 8
     const val HEARTBEAT_INTERVAL_MS = 1000L
     const val HEARTBEAT_TIMEOUT_MS = 3000L
     const val SCROLL_UNITS_PER_NOTCH = 120
     const val MAX_STR_BYTES = 255
     private val UDP_MAGIC = byteArrayOf('R'.code.toByte(), 'P'.code.toByte())
+    /** Broadcast to the server port to find servers; they answer with [DiscoveryReply]. */
+    val DISCOVERY_QUERY = "RDQ1".toByteArray()
+    internal val DISCOVERY_REPLY_MAGIC = "RDR1".toByteArray()
 
     internal object ClientType {
         const val HELLO: Byte = 0x01
         const val PING: Byte = 0x02
+        const val READY: Byte = 0x03
         const val MOUSE_MOVE: Byte = 0x10
         const val MOUSE_BUTTON: Byte = 0x11
         const val SCROLL: Byte = 0x12
@@ -35,6 +39,8 @@ object Protocol {
         const val WELCOME = 0x81
         const val PONG = 0x82
         const val REJECT = 0x83
+        const val CHALLENGE = 0x84
+        const val PAIRED = 0x85
     }
 
     /** Wraps a message body in a TCP frame: `[u16 length][body]`. */
@@ -46,15 +52,10 @@ object Protocol {
             .array()
     }
 
-    /** `[magic "RP"][u64 session id][u32 seq][body]`. */
-    fun datagram(sessionId: Long, seq: Int, msg: ClientMsg): ByteArray {
-        val body = msg.encode()
-        return ByteBuffer.allocate(UDP_HEADER_LEN + body.size)
-            .put(UDP_MAGIC)
-            .putLong(sessionId)
-            .putInt(seq)
-            .put(body)
-            .array()
+    /** `[magic "RP"][u64 session id][u64 counter][AES-GCM(body)]`, header authenticated. */
+    fun datagram(cipher: Crypto.DatagramCipher, sessionId: Long, counter: Long, msg: ClientMsg): ByteArray {
+        val header = ByteBuffer.allocate(UDP_HEADER_LEN).put(UDP_MAGIC).putLong(sessionId).putLong(counter).array()
+        return header + cipher.seal(counter, header, msg.encode())
     }
 
     /**
@@ -104,8 +105,20 @@ enum class MouseButton(val wire: Int) {
 }
 
 /** Messages sent from the phone to the PC. */
+enum class HelloMode(val wire: Int) { Connect(1), Pair(2) }
+
 sealed interface ClientMsg {
-    data class Hello(val version: Int, val token: String, val deviceName: String) : ClientMsg
+    /** Plaintext. [deviceId] is zeros when pairing. */
+    data class Hello(
+        val version: Int,
+        val mode: HelloMode,
+        val deviceId: ByteArray,
+        val nonce: ByteArray,
+        val deviceName: String,
+    ) : ClientMsg
+
+    /** First encrypted message: proves we derived the same keys. */
+    data object Ready : ClientMsg
     data class Ping(val nonce: Int) : ClientMsg
     /** Pixels; +x right, +y down. */
     data class MouseMove(val dx: Int, val dy: Int) : ClientMsg
@@ -120,15 +133,18 @@ sealed interface ClientMsg {
 
     fun encode(): ByteArray = when (this) {
         is Hello -> {
-            val token = Protocol.strBytes(token)
+            require(deviceId.size == Crypto.ID_LEN && nonce.size == Crypto.NONCE_LEN)
             val name = Protocol.strBytes(deviceName)
-            ByteBuffer.allocate(1 + 2 + 1 + token.size + 1 + name.size)
+            ByteBuffer.allocate(1 + 2 + 1 + 16 + 16 + 1 + name.size)
                 .put(Protocol.ClientType.HELLO)
                 .putShort(version.toShort())
-                .put(token.size.toByte()).put(token)
+                .put(mode.wire.toByte())
+                .put(deviceId)
+                .put(nonce)
                 .put(name.size.toByte()).put(name)
                 .array()
         }
+        Ready -> byteArrayOf(Protocol.ClientType.READY)
         is Ping -> ByteBuffer.allocate(5).put(Protocol.ClientType.PING).putInt(nonce).array()
         is MouseMove -> ByteBuffer.allocate(5)
             .put(Protocol.ClientType.MOUSE_MOVE)
@@ -171,7 +187,7 @@ sealed interface ClientMsg {
     }
 }
 
-enum class RejectReason { BadToken, VersionMismatch, Protocol, Unknown }
+enum class RejectReason { VersionMismatch, Protocol, UnknownDevice, NotPairing, Unknown }
 
 /** Messages sent from the PC to the phone. */
 sealed interface ServerMsg {
@@ -184,6 +200,10 @@ sealed interface ServerMsg {
 
     data class Pong(val nonce: Int) : ServerMsg
     data class Reject(val reason: RejectReason) : ServerMsg
+    /** Plaintext reply to Hello. */
+    class Challenge(val serverId: ByteArray, val nonce: ByteArray) : ServerMsg
+    /** Pairing worked: this phone's id and secret (encrypted). */
+    class Paired(val deviceId: ByteArray, val secret: ByteArray) : ServerMsg
 
     companion object {
         /** Decodes exactly one message body. Throws [ProtocolException] on bad input. */
@@ -200,12 +220,15 @@ sealed interface ServerMsg {
                     Protocol.ServerType.PONG -> Pong(buf.getInt())
                     Protocol.ServerType.REJECT -> Reject(
                         when (buf.get().toInt()) {
-                            1 -> RejectReason.BadToken
                             2 -> RejectReason.VersionMismatch
                             3 -> RejectReason.Protocol
+                            4 -> RejectReason.UnknownDevice
+                            5 -> RejectReason.NotPairing
                             else -> RejectReason.Unknown
                         },
                     )
+                    Protocol.ServerType.CHALLENGE -> Challenge(buf.bytes(16), buf.bytes(16))
+                    Protocol.ServerType.PAIRED -> Paired(buf.bytes(16), buf.bytes(32))
                     else -> throw ProtocolException("unknown message type 0x%02x".format(type))
                 }
                 if (buf.hasRemaining()) throw ProtocolException("trailing bytes after message")
@@ -214,6 +237,8 @@ sealed interface ServerMsg {
                 throw ProtocolException("message truncated")
             }
         }
+
+        private fun ByteBuffer.bytes(n: Int): ByteArray = ByteArray(n).also { get(it) }
 
         private fun ByteBuffer.getStr(): String {
             val len = get().toInt() and 0xFF
@@ -228,3 +253,26 @@ class ProtocolException(message: String) : Exception(message)
 
 private fun Int.clampToShort(): Short =
     coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+
+/** A server's answer to a discovery query. */
+data class DiscoveryReply(val version: Int, val serverId: String, val tcpPort: Int, val name: String) {
+    companion object {
+        /** Null if it isn't a RemotePad reply. */
+        fun decode(data: ByteArray, length: Int = data.size): DiscoveryReply? {
+            if (length < 4 + 2 + 16 + 2 + 1) return null
+            val buf = ByteBuffer.wrap(data, 0, length)
+            val magic = ByteArray(4).also { buf.get(it) }
+            if (!magic.contentEquals(Protocol.DISCOVERY_REPLY_MAGIC)) return null
+            return try {
+                val version = buf.getShort().toInt() and 0xFFFF
+                val id = ByteArray(16).also { buf.get(it) }
+                val port = buf.getShort().toInt() and 0xFFFF
+                val nameLen = buf.get().toInt() and 0xFF
+                val name = ByteArray(nameLen).also { buf.get(it) }
+                DiscoveryReply(version, Crypto.hex(id), port, String(name, Charsets.UTF_8))
+            } catch (e: java.nio.BufferUnderflowException) {
+                null
+            }
+        }
+    }
+}

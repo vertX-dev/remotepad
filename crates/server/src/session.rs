@@ -1,12 +1,15 @@
-//! One TCP connection from a phone: handshake, then input and heartbeats
-//! until it disconnects or goes quiet.
+//! One TCP connection from a phone: the encrypted handshake (connect or
+//! pair), then input and heartbeats until it disconnects or goes quiet.
 
-use crate::Shared;
 use crate::input::{Held, InputCmd};
+use crate::{ServerEvent, Shared};
 use anyhow::{Context, Result, bail};
+use remotepad_protocol::crypto::{
+    DatagramCipher, FrameCipher, KeyPurpose, ReplayWindow, derive_session_keys, hex,
+};
 use remotepad_protocol::io::{read_frame, write_frame};
 use remotepad_protocol::{
-    ClientMsg, HEARTBEAT_TIMEOUT_MS, PROTOCOL_VERSION, RejectReason, ServerMsg,
+    ClientMsg, HEARTBEAT_TIMEOUT_MS, HelloMode, PROTOCOL_VERSION, RejectReason, ServerMsg,
 };
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
@@ -22,76 +25,149 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct SessionEntry {
     /// Datagrams for this session are only accepted from this address.
     pub peer_ip: IpAddr,
-    /// Last UDP sequence number seen, for spotting packet loss.
-    pub last_seq: Option<u32>,
-    /// Sequence number of the last gamepad snapshot applied; older ones are dropped.
-    pub last_pad_seq: Option<u32>,
+    pub device_name: String,
+    pub cipher: DatagramCipher,
+    pub replay: ReplayWindow,
+    /// Counter of the last datagram, for spotting packet loss.
+    pub last_counter: Option<u64>,
+    /// Counter of the last gamepad snapshot applied; older ones are dropped.
+    pub last_pad_counter: Option<u64>,
 }
 
 pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
-    match run(stream, peer, &shared).await {
-        Ok(()) => {}
-        Err(e) => log::info!("{peer}: {e:#}"),
+    if let Err(e) = run(stream, peer, &shared).await {
+        log::info!("{peer}: {e:#}");
     }
 }
 
-async fn send<W: AsyncWrite + Unpin>(w: &mut W, msg: &ServerMsg) -> Result<()> {
+async fn send_plain<W: AsyncWrite + Unpin>(w: &mut W, msg: &ServerMsg) -> Result<()> {
     write_frame(w, &msg.encode()).await?;
+    Ok(())
+}
+
+async fn send_sealed<W: AsyncWrite + Unpin>(w: &mut W, tx: &mut FrameCipher, msg: &ServerMsg) -> Result<()> {
+    write_frame(w, &tx.seal(&msg.encode())).await?;
     Ok(())
 }
 
 async fn reject<W: AsyncWrite + Unpin>(w: &mut W, reason: RejectReason) -> Result<()> {
     // Best effort: the connection is closed right after either way.
-    let _ = send(w, &ServerMsg::Reject { reason }).await;
+    let _ = send_plain(w, &ServerMsg::Reject { reason }).await;
     bail!("rejected: {reason:?}")
 }
 
-/// Compares without stopping at the first difference, so response timing
-/// doesn't reveal how much of a guessed token was right.
-fn token_matches(given: &str, expected: &str) -> bool {
-    given.len() == expected.len()
-        && given
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    Ok(b)
 }
 
 async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Result<()> {
     stream.set_nodelay(true)?;
     let (mut rd, mut wr) = stream.into_split();
 
-    // --- Handshake --------------------------------------------------------
+    // --- Hello (plaintext) ------------------------------------------------
     let body = timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd))
         .await
         .context("no Hello within 5 s")??
         .context("closed before Hello")?;
-    let device_name = match ClientMsg::decode(&body) {
-        Ok(ClientMsg::Hello {
-            version,
-            token,
-            device_name,
-        }) => {
+    let (mode, device_id, client_nonce, hello_name) = match ClientMsg::decode(&body) {
+        Ok(ClientMsg::Hello { version, mode, device_id, nonce, device_name }) => {
             if version != PROTOCOL_VERSION {
-                log::warn!(
-                    "{peer}: protocol version {version}, server speaks {PROTOCOL_VERSION}"
-                );
+                log::warn!("{peer}: app speaks protocol {version}, server speaks {PROTOCOL_VERSION}; update both");
                 return reject(&mut wr, RejectReason::VersionMismatch).await;
             }
-            if !token_matches(&token, &shared.token) {
-                log::warn!("{peer}: wrong token");
-                return reject(&mut wr, RejectReason::BadToken).await;
-            }
-            device_name
+            (mode, device_id, nonce, device_name)
         }
         _ => return reject(&mut wr, RejectReason::Protocol).await,
     };
 
-    // From here on, the guard removes the session and releases its buttons
+    // --- Key material: the device's secret, or the pairing code -------------
+    let (purpose, ikm, name) = match mode {
+        HelloMode::Connect => {
+            let found = shared.store.lock().unwrap().find(&device_id);
+            match found {
+                Some((name, secret)) => (KeyPurpose::Connect, secret.to_vec(), name),
+                None => {
+                    log::warn!(
+                        "{peer}: unknown phone {} (not paired here, or unpaired); pair it again",
+                        &hex(&device_id)[..8]
+                    );
+                    return reject(&mut wr, RejectReason::UnknownDevice).await;
+                }
+            }
+        }
+        HelloMode::Pair => {
+            let code = shared
+                .pairing
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|w| w.is_open())
+                .map(|w| w.code.clone());
+            match code {
+                Some(code) => (KeyPurpose::Pair, code.into_bytes(), hello_name.clone()),
+                None => {
+                    log::warn!("{peer}: \"{hello_name}\" tried to pair, but pairing isn't open (type p, or use the tray)");
+                    return reject(&mut wr, RejectReason::NotPairing).await;
+                }
+            }
+        }
+    };
+
+    // --- Challenge, key derivation -----------------------------------------
+    let server_nonce = random::<16>()?;
+    send_plain(&mut wr, &ServerMsg::Challenge { server_id: shared.server_id, nonce: server_nonce }).await?;
+    let keys = derive_session_keys(purpose, &ikm, &client_nonce, &server_nonce, &shared.server_id);
+    let mut rx = FrameCipher::client_to_server(&keys);
+    let mut tx = FrameCipher::server_to_client(&keys);
+
+    // --- Ready: the client's first encrypted frame proves it has the key ----
+    let body = timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd))
+        .await
+        .context("no Ready within 5 s")??
+        .context("closed during handshake")?;
+    let ready = rx.open(&body).ok().and_then(|pt| ClientMsg::decode(&pt).ok());
+    if ready != Some(ClientMsg::Ready) {
+        if mode == HelloMode::Pair {
+            let mut window = shared.pairing.lock().unwrap();
+            if let Some(w) = window.as_mut() {
+                w.failures += 1;
+                if !w.is_open() {
+                    log::warn!("too many wrong pairing codes: pairing closed");
+                    *window = None;
+                }
+            }
+            bail!("\"{hello_name}\" used a wrong pairing code");
+        }
+        bail!("\"{name}\" failed authentication (its pairing may be stale: pair again)");
+    }
+
+    // --- Pairing: hand out the device's id and secret ------------------------
+    if mode == HelloMode::Pair {
+        // The code works once: whoever takes it first wins.
+        let taken = shared.pairing.lock().unwrap().take().filter(|w| w.is_open()).is_some();
+        if !taken {
+            bail!("pairing closed while \"{name}\" was connecting");
+        }
+        let (device_id, secret) = shared.store.lock().unwrap().add(&name)?;
+        send_sealed(&mut wr, &mut tx, &ServerMsg::Paired { device_id, secret }).await?;
+        log::info!("{peer}: paired \"{name}\"");
+        let _ = shared.events.send(ServerEvent::Paired(name.clone()));
+    }
+
+    // --- Session ---------------------------------------------------------
+    // From here on, the guard removes the session and releases its input
     // however this function exits.
-    let mut session = SessionGuard::register(shared.clone(), peer.ip().to_canonical())?;
-    send(
+    let mut session = SessionGuard::register(
+        shared.clone(),
+        peer.ip().to_canonical(),
+        name.clone(),
+        DatagramCipher::new(&keys),
+    )?;
+    send_sealed(
         &mut wr,
+        &mut tx,
         &ServerMsg::Welcome {
             version: PROTOCOL_VERSION,
             session_id: session.id,
@@ -100,29 +176,27 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
         },
     )
     .await?;
-    log::info!("{peer}: \"{device_name}\" connected (session {:016x})", session.id);
+    log::info!("{peer}: \"{name}\" connected (session {:016x})", session.id);
 
-    // --- Main loop --------------------------------------------------------
     let heartbeat_timeout = Duration::from_millis(HEARTBEAT_TIMEOUT_MS);
     loop {
         let body = match timeout(heartbeat_timeout, read_frame(&mut rd)).await {
-            Err(_) => bail!("\"{device_name}\" timed out (no heartbeat), released its input"),
+            Err(_) => bail!("\"{name}\" timed out (no heartbeat), released its input"),
             Ok(Ok(None)) => {
-                log::info!("{peer}: \"{device_name}\" disconnected");
+                log::info!("{peer}: \"{name}\" disconnected");
                 return Ok(());
             }
             Ok(Err(e)) => return Err(e).context("connection error"),
             Ok(Ok(Some(body))) => body,
         };
-        let msg = ClientMsg::decode(&body).context("bad message")?;
+        let plain = rx.open(&body).context("frame failed to decrypt")?;
+        let msg = ClientMsg::decode(&plain).context("bad message")?;
         match msg {
-            ClientMsg::Ping { nonce } => send(&mut wr, &ServerMsg::Pong { nonce }).await?,
-            ClientMsg::Hello { .. } => bail!("unexpected second Hello"),
+            ClientMsg::Ping { nonce } => send_sealed(&mut wr, &mut tx, &ServerMsg::Pong { nonce }).await?,
+            ClientMsg::Hello { .. } | ClientMsg::Ready => bail!("unexpected handshake message"),
             other => {
                 match other {
-                    ClientMsg::MouseButton { button, pressed } => {
-                        session.track(Held::Button(button), pressed)
-                    }
+                    ClientMsg::MouseButton { button, pressed } => session.track(Held::Button(button), pressed),
                     ClientMsg::Key { usage, pressed } => session.track(Held::Key(usage), pressed),
                     _ => {}
                 }
@@ -144,10 +218,10 @@ struct SessionGuard {
 }
 
 impl SessionGuard {
-    fn register(shared: Arc<Shared>, peer_ip: IpAddr) -> Result<Self> {
+    fn register(shared: Arc<Shared>, peer_ip: IpAddr, device_name: String, cipher: DatagramCipher) -> Result<Self> {
         let mut sessions = shared.sessions.lock().unwrap();
         let id = loop {
-            let id = getrandom::u64().context("no randomness for session id")?;
+            let id = u64::from_be_bytes(random::<8>()?);
             if id != 0 && !sessions.contains_key(&id) {
                 break id;
             }
@@ -156,11 +230,15 @@ impl SessionGuard {
             id,
             SessionEntry {
                 peer_ip,
-                last_seq: None,
-                last_pad_seq: None,
+                device_name,
+                cipher,
+                replay: ReplayWindow::default(),
+                last_counter: None,
+                last_pad_counter: None,
             },
         );
         drop(sessions);
+        let _ = shared.events.send(ServerEvent::SessionsChanged);
         Ok(SessionGuard {
             shared,
             id,
@@ -185,18 +263,6 @@ impl Drop for SessionGuard {
             log::info!("session {:016x}: releasing {item:?}", self.id);
             self.shared.input.release(item);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::token_matches;
-
-    #[test]
-    fn token_comparison() {
-        assert!(token_matches("abcd", "abcd"));
-        assert!(!token_matches("abce", "abcd"));
-        assert!(!token_matches("abc", "abcd"));
-        assert!(!token_matches("", "abcd"));
+        let _ = self.shared.events.send(ServerEvent::SessionsChanged);
     }
 }

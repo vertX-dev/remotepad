@@ -33,6 +33,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Density
+import dev.remotepad.layout.LockPoint
+import dev.remotepad.layout.findLock
+import dev.remotepad.layout.position
 import dev.remotepad.protocol.Pad
 import kotlin.math.hypot
 import kotlin.math.min
@@ -55,67 +62,124 @@ suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.trackPointe
 }
 
 /**
- * A floating analog stick: the stick's center is wherever the thumb lands in
- * this area, and pushing up to [travel] away from it is full deflection.
- * [onMove] gets x, y in -1..1 with +y = up.
+ * An analog stick. [onMove] gets x, y in -1..1 with +y = up.
+ *
+ * - [floating]: the stick's center is wherever the thumb lands (thumb-sized
+ *   travel). Otherwise the center is fixed in the middle of the area and the
+ *   stick uses the whole area.
+ * - [locks]: while dragging, the knob snaps to a lock point it gets close to;
+ *   released there, the stick stays put (still reporting that position) until
+ *   it's touched again.
+ * - [decoration] draws extras (e.g. key zones) around the current center.
  */
 @Composable
 fun Stick(
     label: String,
     onMove: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
+    floating: Boolean = true,
+    locks: List<LockPoint> = emptyList(),
+    decoration: (DrawScope.(center: Offset, radius: Float) -> Unit)? = null,
 ) {
-    val travel = 56.dp
+    val thumbTravel = 56.dp
     var center by remember { mutableStateOf<Offset?>(null) }
     var knob by remember { mutableStateOf(Offset.Zero) }
+    var snapped by remember { mutableStateOf<LockPoint?>(null) }
+    var locked by remember { mutableStateOf<LockPoint?>(null) }
     val move by rememberUpdatedState(onMove)
+    val currentLocks by rememberUpdatedState(locks)
+    val isFloating by rememberUpdatedState(floating)
     val colors = MaterialTheme.colorScheme
     val base = colors.onSurface.copy(alpha = 0.10f)
     val ring = colors.onSurface.copy(alpha = 0.25f)
     val knobColor = colors.primary
+    val lockColor = colors.tertiary
+
+    /** Travel radius in px for an area of [w] x [h]. */
+    fun Density.travelPx(w: Float, h: Float): Float =
+        if (isFloating) thumbTravel.toPx() else maxOf(40.dp.toPx(), min(w, h) / 2f * 0.85f)
 
     Box(
         modifier
             .clip(RoundedCornerShape(24.dp))
             .background(colors.onSurface.copy(alpha = 0.04f))
             .pointerInput(Unit) {
-                val r = travel.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    // Keep the whole stick inside the area.
-                    val c = Offset(
-                        down.position.x.coerceIn(min(r, size.width / 2f), maxOf(size.width - r, size.width / 2f)),
-                        down.position.y.coerceIn(min(r, size.height / 2f), maxOf(size.height - r, size.height / 2f)),
-                    )
+                    val r = travelPx(size.width.toFloat(), size.height.toFloat())
+                    locked = null // touching a locked stick unlocks it
+                    val c = if (isFloating) {
+                        // Keep the whole stick inside the area.
+                        Offset(
+                            down.position.x.coerceIn(min(r, size.width / 2f), maxOf(size.width - r, size.width / 2f)),
+                            down.position.y.coerceIn(min(r, size.height / 2f), maxOf(size.height - r, size.height / 2f)),
+                        )
+                    } else {
+                        Offset(size.width / 2f, size.height / 2f)
+                    }
                     center = c
                     fun update(p: Offset) {
                         var d = p - c
                         val len = d.getDistance()
                         if (len > r) d *= r / len
+                        var x = d.x / r
+                        var y = -d.y / r
+                        val lock = findLock(x, y, currentLocks)
+                        snapped = lock
+                        if (lock != null) {
+                            val (lx, ly) = lock.position()
+                            x = lx
+                            y = ly
+                            d = Offset(lx * r, -ly * r)
+                        }
                         knob = d
-                        move(d.x / r, -d.y / r)
+                        move(x, y)
                     }
                     update(down.position)
+                    var releasedOnLock = false
                     try {
                         trackPointer(down.id) { update(it.position) }
+                        releasedOnLock = snapped != null
                     } finally {
-                        center = null
-                        knob = Offset.Zero
-                        move(0f, 0f)
+                        if (releasedOnLock) {
+                            locked = snapped // stays here, still reporting this position
+                        } else {
+                            center = null
+                            knob = Offset.Zero
+                            move(0f, 0f)
+                        }
+                        snapped = null
                     }
                 }
             },
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val r = travel.toPx()
+            val r = travelPx(size.width, size.height)
             val c = center ?: Offset(size.width / 2f, size.height / 2f)
             drawCircle(base, radius = r, center = c)
-            drawCircle(ring, radius = r, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
-            drawCircle(knobColor.copy(alpha = if (center != null) 0.9f else 0.45f), radius = r * 0.45f, center = c + knob)
+            drawCircle(ring, radius = r, center = c, style = Stroke(2.dp.toPx()))
+            decoration?.invoke(this, c, r)
+            for (lock in locks) {
+                val (lx, ly) = lock.position()
+                val p = c + Offset(lx * r, -ly * r)
+                val isLocked = lock == locked
+                drawCircle(
+                    lockColor.copy(alpha = if (isLocked) 0.6f else 0.25f),
+                    radius = lock.radius * r,
+                    center = p,
+                    style = if (isLocked) Fill else Stroke(2.dp.toPx()),
+                )
+            }
+            val active = center != null
+            drawCircle(
+                (if (locked != null) lockColor else knobColor).copy(alpha = if (active) 0.9f else 0.45f),
+                radius = r * 0.4f,
+                center = c + knob,
+            )
         }
         Text(
-            label,
+            if (locked != null) "$label 🔒" else label,
             color = colors.onSurface.copy(alpha = 0.35f),
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier

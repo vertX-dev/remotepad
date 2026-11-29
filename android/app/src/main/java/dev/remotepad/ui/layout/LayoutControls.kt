@@ -23,6 +23,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +48,7 @@ import dev.remotepad.layout.DPadMode
 import dev.remotepad.layout.HeldKeys
 import dev.remotepad.layout.MouseStick
 import dev.remotepad.layout.StickMode
+import dev.remotepad.layout.ZoneTracker
 import dev.remotepad.layout.applyAction
 import dev.remotepad.layout.dirKeys
 import dev.remotepad.layout.displayLabel
@@ -66,6 +70,11 @@ fun BoxWithConstraintsScope.AtControl(c: Control, content: @Composable BoxScope.
             .size(with(density) { (c.w * w).toDp() }, with(density) { (c.h * h).toDp() }),
     ) { content() }
 }
+
+/** Lets layout buttons show and hide the phone keyboard, which the screen owns. */
+class KeyboardToggle(val isOpen: Boolean, val toggle: () -> Unit)
+
+val LocalKeyboardToggle = compositionLocalOf { KeyboardToggle(isOpen = false) {} }
 
 /** A working control: touches become input sent to [sink]. */
 @Composable
@@ -121,18 +130,30 @@ private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifi
     // Toggle buttons stay on between taps.
     var latched by remember { mutableStateOf(false) }
     val control by rememberUpdatedState(c)
+    val keyboard by rememberUpdatedState(LocalKeyboardToggle.current)
     DisposableEffect(Unit) {
         onDispose { if (latched) applyAction(control.action, false, sink) }
     }
     ButtonFace(
         c.displayLabel(),
         c.round,
-        active = pressed || latched,
+        active = pressed || latched || (c.action == ButtonAction.OpenKeyboard && keyboard.isOpen),
         modifier = modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
                 val action = control.action
+                if (action == ButtonAction.OpenKeyboard) {
+                    haptic()
+                    keyboard.toggle()
+                    pressed = true
+                    try {
+                        trackPointer(down.id) {}
+                    } finally {
+                        pressed = false
+                    }
+                    return@awaitEachGesture
+                }
                 val isToggle = control.toggle && action !is ButtonAction.Text
                 pressed = true
                 haptic()
@@ -157,8 +178,13 @@ private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifi
 private fun PlayStick(c: Control, sink: ControlSink, modifier: Modifier) {
     val held = remember { HeldKeys(sink) }
     val eightWay = remember { EightWay() }
+    val zoneTracker = remember { ZoneTracker() }
+    val control by rememberUpdatedState(c)
     var deflection by remember { mutableStateOf(Offset.Zero) }
     val mode = c.stick
+    val measurer = rememberTextMeasurer()
+    val zoneFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    val zoneLabel = TextStyle(fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
     DisposableEffect(mode) {
         onDispose {
             held.releaseAll()
@@ -194,9 +220,17 @@ private fun PlayStick(c: Control, sink: ControlSink, modifier: Modifier) {
                 StickMode.RightStick -> sink.padStick(false, x, y)
                 StickMode.Mouse -> deflection = Offset(x, y)
                 StickMode.Wasd, StickMode.Arrows -> held.set(dpadKeys(eightWay.update(x, y), mode.dirKeys()!!))
+                StickMode.Custom -> held.set(zoneTracker.update(x, y, control.zones))
             }
         },
         modifier,
+        floating = c.floating,
+        locks = c.locks,
+        decoration = if (mode == StickMode.Custom) {
+            { center, radius -> drawZones(control.zones, center, radius, zoneFill, measurer, zoneLabel) }
+        } else {
+            null
+        },
     )
 }
 

@@ -80,6 +80,7 @@ object Templates {
         return Layout(
             name = "Shooter (WASD + mouse)",
             controls = top + listOf(
+                button("⌨", ButtonAction.OpenKeyboard, 0.87f, 0.02f, 0.11f, 0.12f),
                 button("Sprint", keys(Keys.LEFT_SHIFT), 0.02f, 0.18f, 0.14f, 0.14f),
                 button("Crouch", keys(Keys.LEFT_CTRL), 0.18f, 0.18f, 0.14f, 0.14f, toggle = true),
                 Control(type = ControlType.Stick, stick = StickMode.Wasd, x = 0.02f, y = 0.36f, w = 0.32f, h = 0.62f, label = "Move (WASD)"),

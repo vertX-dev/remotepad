@@ -98,18 +98,7 @@ fun TouchpadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
     AndroidView(
         factory = { context ->
             KeyCaptureView(context).apply {
-                val kb = vm.keyboard
-                onText = { kb.type(it) }
-                onBackspace = { n -> repeat(n) { kb.tapKey(Keys.BACKSPACE) } }
-                onForwardDelete = { n -> repeat(n) { kb.tapKey(Keys.DELETE) } }
-                onKey = { usage, pressed ->
-                    when {
-                        // A hardware keyboard's own modifiers: pass straight through.
-                        Keys.isModifier(usage) -> vm.client.key(usage, pressed)
-                        pressed -> kb.keyDown(usage)
-                        else -> kb.keyUp(usage)
-                    }
-                }
+                bind(vm.keyboard, vm.client::key)
                 captureView = this
             }
         },

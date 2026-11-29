@@ -21,7 +21,18 @@ import java.io.File
 import dev.remotepad.keyboard.KeySink
 import dev.remotepad.keyboard.KeyboardController
 import dev.remotepad.net.ConnectionState
+import dev.remotepad.net.Discovery
+import dev.remotepad.net.FoundServer
+import dev.remotepad.net.PairedServer
+import dev.remotepad.net.PairingLink
 import dev.remotepad.net.RemoteClient
+import dev.remotepad.net.ServerStore
+import dev.remotepad.protocol.Crypto
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import dev.remotepad.protocol.Protocol
 import dev.remotepad.touchpad.TouchpadSettings
 import kotlinx.coroutines.flow.StateFlow
@@ -102,11 +113,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         override fun text(text: String) = client.text(text)
     })
 
-    var host by mutableStateOf(prefs.getString("host", "") ?: "")
-    var port by mutableStateOf(prefs.getString("port", Protocol.DEFAULT_PORT.toString()) ?: "")
-    var token by mutableStateOf(prefs.getString("token", "") ?: "")
     var settings by mutableStateOf(loadSettings())
         private set
+
+    // --- Paired PCs, discovery, connecting ---------------------------------
+    private val serverStore = ServerStore(File(app.filesDir, "servers.json"))
+    var servers by mutableStateOf(serverStore.load().sortedByDescending { it.lastUsed })
+        private set
+    /** PCs answering on the network right now, by server id. */
+    var found by mutableStateOf<Map<String, FoundServer>>(emptyMap())
+        private set
+    var autoConnect by mutableStateOf(prefs.getBoolean("autoConnect", true))
+        private set
+    /** Android 17+: may we talk to devices on the local network? */
+    var localNetworkAllowed by mutableStateOf(checkLocalNetwork())
+        private set
+    /** A note for the user that isn't a connection error (e.g. a bad QR code). */
+    var message by mutableStateOf<String?>(null)
+    /** Set after the user disconnects or an attempt fails, so we don't keep retrying. */
+    private var autoConnectPaused = false
+    private var busy = false
+    private var discoveryJob: Job? = null
+    private val deviceName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
 
     // Stops the phone's Wi-Fi power saving from adding lag spikes while connected.
     private val wifiLock = app.getSystemService(WifiManager::class.java)?.let { wm ->
@@ -129,32 +157,166 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // The PC released everything when the session ended.
                     keyboard.reset()
                 }
+                updateDiscovery()
+            }
+        }
+        // Forget PCs that stopped answering.
+        viewModelScope.launch {
+            while (true) {
+                delay(2000)
+                val cutoff = System.currentTimeMillis() - 6000
+                if (found.values.any { it.seenAt < cutoff }) found = found.filterValues { it.seenAt >= cutoff }
             }
         }
     }
 
-    fun connect() {
-        // Accept "192.168.1.23:47800", as the server prints it.
-        var h = host.trim()
-        var p = port.trim()
-        Regex("""^(.+):(\d{1,5})$""").matchEntire(h)?.let { m ->
-            h = m.groupValues[1]
-            p = m.groupValues[2]
-        }
-        host = h
-        port = p
-        prefs.edit {
-            putString("host", h)
-            putString("port", p)
-            putString("token", token.trim())
-        }
-        val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}"
-        viewModelScope.launch {
-            client.connect(h, p.toIntOrNull() ?: Protocol.DEFAULT_PORT, token.trim(), deviceName)
+    private fun checkLocalNetwork(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+            ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** Call after the permission prompt, and when the app comes back to the front. */
+    fun refreshLocalNetworkPermission() {
+        localNetworkAllowed = checkLocalNetwork()
+        updateDiscovery()
+    }
+
+    /** Searches the network while not connected (and allowed to). */
+    private fun updateDiscovery() {
+        val shouldRun = localNetworkAllowed && state.value !is ConnectionState.Connected
+        if (shouldRun && discoveryJob == null) {
+            discoveryJob = viewModelScope.launch {
+                Discovery.search(extraHosts = { servers.flatMap { it.hosts } }).collect(::onFound)
+            }
+        } else if (!shouldRun) {
+            discoveryJob?.cancel()
+            discoveryJob = null
+            found = emptyMap()
         }
     }
 
-    fun disconnect() = client.disconnect()
+    private fun onFound(f: FoundServer) {
+        found = found + (f.serverId to f)
+        // Connect by itself to the most recently used PC when it shows up.
+        val last = servers.firstOrNull() ?: return
+        if (autoConnect && !autoConnectPaused && !busy && f.serverId == last.serverId &&
+            state.value is ConnectionState.Disconnected
+        ) {
+            connectTo(last, userAction = false)
+        }
+    }
+
+    fun changeAutoConnect(on: Boolean) {
+        autoConnect = on
+        prefs.edit { putBoolean("autoConnect", on) }
+    }
+
+    /** Connects to a paired PC: where it was just seen, else its remembered addresses. */
+    fun connectTo(server: PairedServer, userAction: Boolean = true) {
+        if (busy) return
+        if (userAction) {
+            autoConnectPaused = false
+            message = null
+        }
+        val seenAt = found[server.serverId]
+        val hosts = (listOfNotNull(seenAt?.host) + server.hosts).distinct()
+        if (hosts.isEmpty()) {
+            message = "Haven't found “${server.name}” on this network yet. Is the server running?"
+            return
+        }
+        busy = true
+        viewModelScope.launch {
+            try {
+                for (host in hosts) {
+                    when (val r = client.connect(host, seenAt?.port ?: server.port, server.auth(), deviceName)) {
+                        is RemoteClient.Outcome.Connected -> {
+                            saveServer(server.usedAt(host, System.currentTimeMillis()))
+                            return@launch
+                        }
+                        is RemoteClient.Outcome.Failed -> if (!r.tryOtherAddresses) break
+                    }
+                }
+                autoConnectPaused = true
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Pairs using a scanned QR code (trying each address it lists). */
+    fun pair(link: PairingLink) {
+        val hosts = (link.hosts + listOfNotNull(link.serverId?.let { found[it]?.host })).distinct()
+        pairWith(hosts, link.port, link.code, link.serverId)
+    }
+
+    /** Pairs using a typed address (`host` or `host:port`) and code. */
+    fun pairManually(address: String, code: String) {
+        val normalized = Crypto.normalizePairingCode(code)
+        if (normalized == null) {
+            message = "That isn't a complete pairing code (16 letters and digits)."
+            return
+        }
+        val m = Regex("""^\s*([^:\s]+)(?::(\d{1,5}))?\s*$""").matchEntire(address)
+        if (m == null) {
+            message = "Enter the PC's address, like 192.168.1.23"
+            return
+        }
+        pairWith(listOf(m.groupValues[1]), m.groupValues[2].toIntOrNull() ?: Protocol.DEFAULT_PORT, normalized, null)
+    }
+
+    private fun pairWith(hosts: List<String>, port: Int, code: String, serverId: String?) {
+        if (busy) return
+        message = null
+        autoConnectPaused = false
+        if (hosts.isEmpty()) {
+            message = "The QR code has no PC address. Use Enter code and type the address."
+            return
+        }
+        busy = true
+        viewModelScope.launch {
+            try {
+                val auth = RemoteClient.Auth.Pair(code, serverId?.let { Crypto.fromHex(it) })
+                for (host in hosts) {
+                    when (val r = client.connect(host, port, auth, deviceName)) {
+                        is RemoteClient.Outcome.Connected -> {
+                            val p = r.paired ?: return@launch
+                            saveServer(
+                                PairedServer(
+                                    serverId = p.serverId,
+                                    name = p.serverName,
+                                    deviceId = p.deviceId,
+                                    secret = p.secret,
+                                    port = port,
+                                ).usedAt(host, System.currentTimeMillis()),
+                            )
+                            return@launch
+                        }
+                        is RemoteClient.Outcome.Failed -> if (!r.tryOtherAddresses) break
+                    }
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun saveServer(server: PairedServer) {
+        servers = (listOf(server) + servers.filterNot { it.serverId == server.serverId })
+            .sortedByDescending { it.lastUsed }
+        val snapshot = servers
+        viewModelScope.launch(saveDispatcher) { serverStore.save(snapshot) }
+    }
+
+    fun forget(server: PairedServer) {
+        servers = servers.filterNot { it.serverId == server.serverId }
+        val snapshot = servers
+        viewModelScope.launch(saveDispatcher) { serverStore.save(snapshot) }
+    }
+
+    fun disconnect() {
+        autoConnectPaused = true
+        client.disconnect()
+    }
 
     fun updateSettings(s: TouchpadSettings) {
         settings = s
