@@ -3,10 +3,11 @@
 Use an Android phone as a touchpad, keyboard, custom button panel and gamepad for
 your PC (Linux and Windows) over local Wi-Fi.
 
-**Status:** steps 1–3 of the roadmap. The Android app works as a touchpad (move, tap to
+**Status:** steps 1–4 of the roadmap. The Android app works as a touchpad (move, tap to
 click, two-finger scroll, hold-able mouse buttons), a keyboard (phone keyboard typing,
-special keys, sticky modifiers, shortcuts) and an Xbox 360 controller. The PC server
-turns that into real mouse, keyboard and controller input.
+special keys, sticky modifiers, shortcuts), an Xbox 360 controller, and custom layouts
+of buttons, sticks and touchpads that you arrange yourself. The PC server turns that
+into real mouse, keyboard and controller input.
 
 ## Layout
 
@@ -20,7 +21,10 @@ android/             Android app (Kotlin, Jetpack Compose)
   protocol/Protocol.kt   Kotlin port of the wire format
   net/RemoteClient.kt    TCP/UDP connection, heartbeat
   touchpad/              finger movement → pointer speed, acceleration, scroll
-  ui/                    connect screen and touchpad screen
+  keyboard/              phone-keyboard capture, sticky modifiers
+  gamepad/               controller state streaming, sticks / D-pad / buttons
+  layout/                custom layouts: model, templates, storage, input logic
+  ui/                    screens: connect, touchpad, gamepad, layouts (list/player/editor)
 docs/protocol.md     protocol spec both sides follow
 ```
 
@@ -64,6 +68,31 @@ Tap **Gamepad** for a landscape, full-screen Xbox controller:
   buttons presses both
 - triggers are on/off (fully pressed while touched)
 - Back or "Touchpad" returns to the touchpad
+
+### Custom layouts
+
+Tap **Layouts** to build your own screens. Three ready-made ones are included:
+**Shooter** (WASD stick, mouse-look area, Fire/Aim/Jump, number keys), **Xbox
+controller** and **Media & slides**. **+ New** starts from any of them or from a blank
+screen.
+
+In the **editor** (landscape):
+- **+ Add** places a button, stick, D-pad or touchpad area.
+- Drag a control to move it, and drag the round handle to resize it. Everything snaps
+  to an 8 dp grid.
+- Tap a selected control again (or use **Settings**) to choose what it does:
+  - **Button:** a key or combination such as Ctrl+Shift+T, a mouse button, a
+    controller button or trigger, or text to type. It can be *hold* or *toggle* (tap on,
+    tap off), rounded or circular.
+  - **Stick:** controller left or right stick, mouse movement (with a speed setting),
+    WASD or arrow keys. Diagonals press two keys.
+  - **D-pad:** controller D-pad, arrow keys or WASD.
+  - **Touchpad area:** a mouse touchpad, for example for mouse-look.
+- **Done** (or Back) saves. **Discard** throws the changes away.
+
+Layouts are stored on the phone. **More → Copy to clipboard** shares one as text, and
+**Import** reads one from the clipboard. A layout only plugs a controller into the PC
+if it uses controller sticks, buttons or the controller D-pad.
 
 Each connected phone is its own controller, so two phones make two players. The PC
 sees a wired Xbox 360 controller: on Linux through uinput (games, Steam and SDL
@@ -152,6 +181,6 @@ installers, UAC prompts). To control those, run the server as administrator.
 1. ~~PC server + touchpad (mouse, clicks, scroll)~~ ← done
 2. ~~Keyboard: typed text and special keys~~ ← done
 3. ~~Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)~~ ← done
-4. Custom button layouts and profiles in the app
+4. ~~Custom button layouts and profiles in the app~~ ← done
 5. QR pairing, auto-discovery (mDNS), tray icon, start on boot
 6. Polish: latency tuning, haptics, gyro aiming, per-game profiles

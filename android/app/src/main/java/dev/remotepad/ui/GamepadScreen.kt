@@ -1,9 +1,7 @@
 package dev.remotepad.ui
 
-import android.content.pm.ActivityInfo
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,9 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import dev.remotepad.AppViewModel
 import dev.remotepad.Screen
 import dev.remotepad.gamepad.DPad
@@ -45,20 +39,8 @@ import dev.remotepad.protocol.Pad
 /** Landscape, full-screen virtual Xbox controller. */
 @Composable
 fun GamepadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
-    val activity = LocalActivity.current
     val view = LocalView.current
-    DisposableEffect(Unit) {
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        val bars = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
-        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars?.hide(WindowInsetsCompat.Type.systemBars())
-        view.keepScreenOn = true
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            bars?.show(WindowInsetsCompat.Type.systemBars())
-            view.keepScreenOn = false
-        }
-    }
+    LandscapeFullscreen()
     // Streams the controller to the PC while this screen is open; centers it on close.
     LaunchedEffect(Unit) { vm.gamepad.run() }
     BackHandler { vm.screen = Screen.Touchpad }
@@ -150,7 +132,7 @@ fun GamepadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
 }
 
 @Composable
-private fun ConnectionBadge(state: ConnectionState.Connected) {
+fun ConnectionBadge(state: ConnectionState.Connected) {
     val rtt = state.rttMs
     val dot = when {
         rtt == null -> MaterialTheme.colorScheme.outline

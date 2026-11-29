@@ -35,7 +35,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -56,6 +58,8 @@ import dev.remotepad.protocol.MouseButton
 import dev.remotepad.touchpad.PointerMapper
 import dev.remotepad.touchpad.TouchpadSettings
 import kotlin.math.hypot
+
+private val COMPACT = PaddingValues(horizontal = 8.dp)
 
 /** A touch counts as a tap if it ends within this time without moving past touch slop. */
 private const val TAP_MAX_MS = 250L
@@ -124,6 +128,7 @@ fun TouchpadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
             keyboardOn = keyboardOn,
             onToggleKeyboard = { keyboardOn = !keyboardOn },
             onGamepad = { vm.screen = Screen.Gamepad },
+            onLayouts = { vm.screen = Screen.Layouts },
             onDisconnect = vm::disconnect,
         )
         Touchpad(
@@ -172,6 +177,7 @@ private fun StatusBar(
     keyboardOn: Boolean,
     onToggleKeyboard: () -> Unit,
     onGamepad: () -> Unit,
+    onLayouts: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -189,15 +195,24 @@ private fun StatusBar(
                 .background(dotColor),
         )
         Spacer(Modifier.size(8.dp))
-        Text(state.serverName, style = MaterialTheme.typography.titleMedium)
+        Text(
+            state.serverName,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
         Spacer(Modifier.size(8.dp))
         Text(
             if (rtt == null) "" else "%.0f ms".format(rtt),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onToggleKeyboard) { Text(if (keyboardOn) "Hide keys" else "Keys") }
-        TextButton(onClick = onGamepad) { Text("Gamepad") }
+        TextButton(onClick = onToggleKeyboard, contentPadding = COMPACT) {
+            Text(if (keyboardOn) "Hide keys" else "Keys")
+        }
+        TextButton(onClick = onGamepad, contentPadding = COMPACT) { Text("Gamepad") }
+        TextButton(onClick = onLayouts, contentPadding = COMPACT) { Text("Layouts") }
         TextButton(
             onClick = onDisconnect,
             modifier = Modifier.semantics { contentDescription = "Disconnect" },
@@ -212,12 +227,13 @@ private fun StatusBar(
  * - 2 finger drag: scroll
  */
 @Composable
-private fun Touchpad(
+fun Touchpad(
     settings: TouchpadSettings,
     onMove: (Int, Int) -> Unit,
     onScroll: (Int, Int) -> Unit,
     onClick: (MouseButton) -> Unit,
     modifier: Modifier = Modifier,
+    hint: String = "Drag to move · Tap to click\nTwo fingers: scroll · Two-finger tap: right click",
 ) {
     val density = LocalDensity.current.density
     val mapper = remember(density) { PointerMapper(density) }
@@ -282,7 +298,7 @@ private fun Touchpad(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            "Drag to move · Tap to click\nTwo fingers: scroll · Two-finger tap: right click",
+            hint,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),

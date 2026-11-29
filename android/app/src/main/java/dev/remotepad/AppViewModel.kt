@@ -11,6 +11,13 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.remotepad.gamepad.GamepadController
+import dev.remotepad.layout.ControlSink
+import dev.remotepad.layout.Layout
+import dev.remotepad.layout.LayoutStore
+import dev.remotepad.protocol.MouseButton
+import dev.remotepad.protocol.Pad
+import kotlinx.coroutines.Dispatchers
+import java.io.File
 import dev.remotepad.keyboard.KeySink
 import dev.remotepad.keyboard.KeyboardController
 import dev.remotepad.net.ConnectionState
@@ -20,8 +27,8 @@ import dev.remotepad.touchpad.TouchpadSettings
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-/** Which control surface is shown while connected. */
-enum class Screen { Touchpad, Gamepad }
+/** Which screen is shown while connected. */
+enum class Screen { Touchpad, Gamepad, Layouts, LayoutPlay, LayoutEdit }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("remotepad", Context.MODE_PRIVATE)
@@ -30,6 +37,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<ConnectionState> = client.state
 
     var screen by mutableStateOf(Screen.Touchpad)
+
+    // --- Custom layouts ---------------------------------------------------
+    private val layoutStore = LayoutStore(File(app.filesDir, "layouts.json"))
+    // One writer at a time, so saves land in order.
+    private val saveDispatcher = Dispatchers.IO.limitedParallelism(1)
+    var layouts by mutableStateOf(layoutStore.load())
+        private set
+    private var currentLayoutId by mutableStateOf<String?>(null)
+    val currentLayout: Layout? get() = layouts.find { it.id == currentLayoutId }
+
+    fun openLayout(id: String) {
+        currentLayoutId = id
+        screen = Screen.LayoutPlay
+    }
+
+    fun editLayout(id: String) {
+        currentLayoutId = id
+        screen = Screen.LayoutEdit
+    }
+
+    /** Adds or replaces a layout. */
+    fun saveLayout(layout: Layout) {
+        layouts = if (layouts.any { it.id == layout.id }) {
+            layouts.map { if (it.id == layout.id) layout else it }
+        } else {
+            layouts + layout
+        }
+        persistLayouts()
+    }
+
+    fun addLayout(layout: Layout): Layout {
+        saveLayout(layout)
+        return layout
+    }
+
+    fun deleteLayout(id: String) {
+        layouts = layouts.filterNot { it.id == id }
+        persistLayouts()
+    }
+
+    private fun persistLayouts() {
+        val snapshot = layouts
+        viewModelScope.launch(saveDispatcher) { layoutStore.save(snapshot) }
+    }
+
+    /** Where layout controls send input. */
+    val controlSink: ControlSink = object : ControlSink {
+        override fun key(usage: Int, pressed: Boolean) = client.key(usage, pressed)
+        override fun mouseButton(button: MouseButton, pressed: Boolean) = client.button(button, pressed)
+        override fun mouseMove(dx: Int, dy: Int) = client.move(dx, dy)
+        override fun scroll(dx: Int, dy: Int) = client.scroll(dx, dy)
+        override fun text(text: String) = client.text(text)
+        override fun padButton(bit: Int, pressed: Boolean) = gamepad.setButton(bit, pressed)
+        override fun padTrigger(left: Boolean, pressed: Boolean) = gamepad.setTrigger(left, pressed)
+        override fun padStick(left: Boolean, x: Float, y: Float) = gamepad.setStick(left, x, y)
+        override fun padDpad(bits: Int) = gamepad.setButtons(Pad.DPAD_ALL, bits)
+    }
 
     val gamepad = GamepadController { state, reliable -> client.gamepad(state, reliable) }
 

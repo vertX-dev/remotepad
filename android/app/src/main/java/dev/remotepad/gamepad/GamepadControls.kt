@@ -41,7 +41,7 @@ import kotlin.math.min
  * Follows one finger (the one with [id]) until it lifts. [onMove] gets its
  * position; returns when the finger is up or gone.
  */
-private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.trackPointer(
+suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.trackPointer(
     id: PointerId,
     onMove: (PointerInputChange) -> Unit,
 ) {
@@ -137,6 +137,8 @@ fun DPad(onChange: (Int) -> Unit, haptic: () -> Unit, modifier: Modifier = Modif
     val colors = MaterialTheme.colorScheme
     val idle = colors.surfaceContainerHighest
     val lit = colors.primary
+    // Equal 45° slices: corners give diagonals, arms give straight directions.
+    val eightWay = remember { EightWay(engage = 0.2f, release = 0.15f) }
 
     Box(
         modifier.pointerInput(Unit) {
@@ -144,13 +146,7 @@ fun DPad(onChange: (Int) -> Unit, haptic: () -> Unit, modifier: Modifier = Modif
                 val half = min(size.width, size.height) / 2f
                 val x = (p.x - size.width / 2f) / half
                 val y = (p.y - size.height / 2f) / half
-                if (hypot(x, y) < 0.2f) return 0
-                var b = 0
-                if (y < -0.4f) b = b or Pad.DPAD_UP
-                if (y > 0.4f) b = b or Pad.DPAD_DOWN
-                if (x < -0.4f) b = b or Pad.DPAD_LEFT
-                if (x > 0.4f) b = b or Pad.DPAD_RIGHT
-                return b
+                return eightWay.update(x, -y) // screen y grows downward
             }
             fun set(b: Int) {
                 if (b == bits) return
@@ -161,6 +157,7 @@ fun DPad(onChange: (Int) -> Unit, haptic: () -> Unit, modifier: Modifier = Modif
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
+                eightWay.reset()
                 set(dirs(down.position))
                 try {
                     trackPointer(down.id) { set(dirs(it.position)) }
