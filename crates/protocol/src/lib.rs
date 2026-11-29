@@ -12,9 +12,10 @@
 
 #[cfg(feature = "tokio")]
 pub mod io;
+pub mod keys;
 
 /// Bumped on any incompatible change to the wire format.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 /// Default port. The server listens on this number for both TCP and UDP.
 pub const DEFAULT_PORT: u16 = 47800;
 /// Largest TCP frame body a peer may send.
@@ -39,6 +40,8 @@ mod client_type {
     pub const MOUSE_MOVE: u8 = 0x10;
     pub const MOUSE_BUTTON: u8 = 0x11;
     pub const SCROLL: u8 = 0x12;
+    pub const KEY: u8 = 0x20;
+    pub const TEXT: u8 = 0x21;
 }
 
 /// Message type ids, server to client.
@@ -105,6 +108,12 @@ pub enum ClientMsg {
     /// In units of 1/120 notch. Positive y = wheel forward (scroll up),
     /// positive x = scroll right.
     Scroll { dx: i16, dy: i16 },
+    /// Press or release a key. `usage` is a USB HID Keyboard-page usage ID
+    /// (see [`keys`]); unknown values are ignored.
+    Key { usage: u16, pressed: bool },
+    /// Type these characters. `\n` presses Enter, `\t` Tab. Characters the PC
+    /// can't type are skipped. At most 255 bytes; split longer text.
+    Text { text: String },
 }
 
 impl ClientMsg {
@@ -300,6 +309,15 @@ impl ClientMsg {
                 w.i16(*dx);
                 w.i16(*dy);
             }
+            ClientMsg::Key { usage, pressed } => {
+                w.u8(client_type::KEY);
+                w.u16(*usage);
+                w.u8(*pressed as u8);
+            }
+            ClientMsg::Text { text } => {
+                w.u8(client_type::TEXT);
+                w.str(text);
+            }
         }
     }
 
@@ -331,6 +349,11 @@ impl ClientMsg {
                 dx: r.i16()?,
                 dy: r.i16()?,
             },
+            client_type::KEY => ClientMsg::Key {
+                usage: r.u16()?,
+                pressed: r.bool()?,
+            },
+            client_type::TEXT => ClientMsg::Text { text: r.str()? },
             other => return Err(DecodeError::UnknownType(other)),
         };
         r.finish()?;
@@ -448,6 +471,9 @@ mod tests {
             ClientMsg::Ping { nonce: 0xDEADBEEF },
             ClientMsg::MouseMove { dx: -5, dy: 32000 },
             ClientMsg::Scroll { dx: 0, dy: -120 },
+            ClientMsg::Key { usage: keys::usage::LEFT_CTRL, pressed: true },
+            ClientMsg::Key { usage: 0x04, pressed: false },
+            ClientMsg::Text { text: "Hi, ñ!\n".into() },
         ];
         for button in MouseButton::ALL {
             v.push(ClientMsg::MouseButton { button, pressed: true });
@@ -530,6 +556,8 @@ mod tests {
             [0x10, 0x00, 0x01, 0xFF, 0xFE]
         );
         assert_eq!(frame(&[0x02, 0, 0, 0, 9]), [0x00, 0x05, 0x02, 0, 0, 0, 9]);
+        assert_eq!(ClientMsg::Key { usage: 0x04, pressed: true }.encode(), [0x20, 0x00, 0x04, 0x01]);
+        assert_eq!(ClientMsg::Text { text: "hi".into() }.encode(), [0x21, 2, b'h', b'i']);
         let dgram = encode_datagram(
             UdpHeader { session_id: 0x0102030405060708, seq: 3 },
             &ClientMsg::Scroll { dx: 0, dy: 120 },

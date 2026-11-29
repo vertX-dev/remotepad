@@ -143,7 +143,7 @@ async fn udp_loop(sock: UdpSocket, shared: Arc<Shared>) {
             }
             session.last_seq = Some(header.seq);
         }
-        if let Some(cmd) = InputCmd::from_msg(&msg) {
+        if let Some(cmd) = InputCmd::from_msg(msg) {
             shared.input.send(cmd);
         }
     }

@@ -2,11 +2,11 @@
 //! until it disconnects or goes quiet.
 
 use crate::Shared;
-use crate::input::InputCmd;
+use crate::input::{Held, InputCmd};
 use anyhow::{Context, Result, bail};
 use remotepad_protocol::io::{read_frame, write_frame};
 use remotepad_protocol::{
-    ClientMsg, HEARTBEAT_TIMEOUT_MS, MouseButton, PROTOCOL_VERSION, RejectReason, ServerMsg,
+    ClientMsg, HEARTBEAT_TIMEOUT_MS, PROTOCOL_VERSION, RejectReason, ServerMsg,
 };
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
@@ -116,12 +116,15 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
         match msg {
             ClientMsg::Ping { nonce } => send(&mut wr, &ServerMsg::Pong { nonce }).await?,
             ClientMsg::Hello { .. } => bail!("unexpected second Hello"),
-            ClientMsg::MouseButton { button, pressed } => {
-                session.track_button(button, pressed);
-                shared.input.send(InputCmd::MouseButton { button, pressed });
-            }
             other => {
-                if let Some(cmd) = InputCmd::from_msg(&other) {
+                match other {
+                    ClientMsg::MouseButton { button, pressed } => {
+                        session.track(Held::Button(button), pressed)
+                    }
+                    ClientMsg::Key { usage, pressed } => session.track(Held::Key(usage), pressed),
+                    _ => {}
+                }
+                if let Some(cmd) = InputCmd::from_msg(other) {
                     shared.input.send(cmd);
                 }
             }
@@ -130,12 +133,12 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
 }
 
 /// A registered session. Dropping it unregisters the session and releases
-/// every button it still holds, so a dropped Wi-Fi connection can't leave a
-/// button stuck down.
+/// every button and key it still holds, so a dropped Wi-Fi connection can't
+/// leave anything stuck down.
 struct SessionGuard {
     shared: Arc<Shared>,
     id: u64,
-    held: HashSet<MouseButton>,
+    held: HashSet<Held>,
 }
 
 impl SessionGuard {
@@ -162,11 +165,11 @@ impl SessionGuard {
         })
     }
 
-    fn track_button(&mut self, button: MouseButton, pressed: bool) {
+    fn track(&mut self, item: Held, pressed: bool) {
         if pressed {
-            self.held.insert(button);
+            self.held.insert(item);
         } else {
-            self.held.remove(&button);
+            self.held.remove(&item);
         }
     }
 }
@@ -174,12 +177,9 @@ impl SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.shared.sessions.lock().unwrap().remove(&self.id);
-        for button in self.held.drain() {
-            log::info!("session {:016x}: releasing {button:?}", self.id);
-            self.shared.input.send(InputCmd::MouseButton {
-                button,
-                pressed: false,
-            });
+        for item in self.held.drain() {
+            log::info!("session {:016x}: releasing {item:?}", self.id);
+            self.shared.input.release(item);
         }
     }
 }

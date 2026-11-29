@@ -3,8 +3,10 @@
 Use an Android phone as a touchpad, keyboard, custom button panel and gamepad for
 your PC (Linux and Windows) over local Wi-Fi.
 
-**Status:** step 1 of the roadmap. The PC server injects mouse movement, clicks and
-scroll, and a PC test client stands in for the phone. The Android app comes next.
+**Status:** steps 1 and 2 of the roadmap. The Android app works as a touchpad (move,
+tap to click, two-finger scroll, hold-able mouse buttons) and a keyboard (phone
+keyboard typing, special keys, sticky modifiers, shortcuts). The PC server turns that
+into real mouse and keyboard input.
 
 ## Layout
 
@@ -14,7 +16,59 @@ crates/server/       PC server: network + input injection
   src/input/linux.rs     uinput virtual mouse
   src/input/windows.rs   SendInput
 crates/test-client/  stand-in for the phone, for testing the server
-docs/protocol.md     protocol spec for the Android app to follow
+android/             Android app (Kotlin, Jetpack Compose)
+  protocol/Protocol.kt   Kotlin port of the wire format
+  net/RemoteClient.kt    TCP/UDP connection, heartbeat
+  touchpad/              finger movement → pointer speed, acceleration, scroll
+  ui/                    connect screen and touchpad screen
+docs/protocol.md     protocol spec both sides follow
+```
+
+## Android app
+
+Open the `android/` folder in Android Studio and press Run with your phone plugged in
+(USB debugging on). Or from a terminal:
+
+```bash
+cd android && ./gradlew installDebug
+```
+
+In the app, enter the address and token the server prints and tap Connect. Gestures:
+
+- one finger: move the pointer, tap to left-click
+- two fingers: scroll, tap to right-click
+- three-finger tap: middle click
+- the Left / Middle / Right buttons stay pressed while held. To drag, hold Left with
+  your thumb and move with another finger.
+
+Pointer speed, acceleration, scroll speed and natural scrolling are on the connect
+screen.
+
+Tap **Keyboard** for the phone keyboard plus a panel of keys it doesn't have:
+
+- Esc, Tab, arrows, Home/End, Del. Hold an arrow to repeat it.
+- **Ctrl / Alt / Shift / Win are sticky.** Tap once and the modifier applies to the
+  next key or letter, so tap Ctrl then type `c` for Ctrl+C. Tap twice to lock it (🔒),
+  and tap a third time to release.
+- The scrolling row has Copy, Paste, Cut, Undo, Redo, Select all, Alt+Tab, PgUp/PgDn,
+  F1–F12, PrtSc and more.
+- ⌨ shows or hides the phone keyboard but keeps the panel. Back closes the panel.
+
+A hardware keyboard paired with the phone works too.
+
+**Typing on Linux** assumes the PC's active layout is US. Characters that aren't on a
+US keyboard (é, Cyrillic) are skipped for now. Switch the PC to the US layout while
+typing from the phone. Windows has no such limit: it types with the layout of the
+window you're typing into.
+
+Tests run on the PC. To also check the app's network code against a running server:
+
+```bash
+cargo run -p remotepad-server -- --dry-run --token test
+```
+
+```bash
+cd android && REMOTEPAD_SERVER=127.0.0.1:47800 REMOTEPAD_TOKEN=test ./gradlew :app:testDebugUnitTest
 ```
 
 ## Run it
@@ -31,7 +85,9 @@ cargo run -p remotepad-test -- --token <TOKEN> circle       # mouse draws a circ
 cargo run -p remotepad-test -- --token <TOKEN> ping         # round-trip latency
 cargo run -p remotepad-test -- --token <TOKEN> click right
 cargo run -p remotepad-test -- --token <TOKEN> scroll -3
-cargo run -p remotepad-test -- --token <TOKEN> stuck-test   # server must release the button
+cargo run -p remotepad-test -- --token <TOKEN> type "Hello!"
+cargo run -p remotepad-test -- --token <TOKEN> key ctrl+shift+t
+cargo run -p remotepad-test -- --token <TOKEN> stuck-test   # server must release button + key
 ```
 
 Add `--host <PC IP>` when testing from another machine. Run the server with
@@ -76,8 +132,8 @@ installers, UAC prompts). To control those, run the server as administrator.
 
 ## Roadmap
 
-1. ~~PC server + touchpad (mouse, clicks, scroll)~~ ← done, minus the phone app
-2. Keyboard: typed text and special keys
+1. ~~PC server + touchpad (mouse, clicks, scroll)~~ ← done
+2. ~~Keyboard: typed text and special keys~~ ← done
 3. Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)
 4. Custom button layouts and profiles in the app
 5. QR pairing, auto-discovery (mDNS), tray icon, start on boot

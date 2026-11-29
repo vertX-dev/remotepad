@@ -4,11 +4,14 @@
 //!   remotepad-test --token <T> ping        # measure round-trip latency
 //!   remotepad-test --token <T> click left  # press and release a button
 //!   remotepad-test --token <T> scroll -3   # scroll 3 notches down, smoothly
-//!   remotepad-test --token <T> stuck-test  # hold a button, then vanish
+//!   remotepad-test --token <T> type "Hello!"   # type text
+//!   remotepad-test --token <T> key ctrl+shift+t # press a key combination
+//!   remotepad-test --token <T> stuck-test  # hold a button and a key, then vanish
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use remotepad_protocol::io::{read_frame, write_frame};
+use remotepad_protocol::keys;
 use remotepad_protocol::{
     ClientMsg, DEFAULT_PORT, HEARTBEAT_INTERVAL_MS, MouseButton, PROTOCOL_VERSION,
     SCROLL_UNITS_PER_NOTCH, ServerMsg, UdpHeader, encode_datagram,
@@ -57,8 +60,12 @@ enum Cmd {
         #[arg(allow_negative_numbers = true)]
         notches: i16,
     },
-    /// Press a button and disconnect without releasing it. The server should
-    /// release it on its own.
+    /// Type text, as the phone keyboard would.
+    Type { text: String },
+    /// Press a key or combination, e.g. `enter`, `ctrl+c`, `alt+f4`.
+    Key { combo: String },
+    /// Press a button and a key and disconnect without releasing them. The
+    /// server should release them on its own.
     StuckTest {
         /// Stop sending heartbeats but keep the connection open, instead of closing it.
         #[arg(long)]
@@ -237,18 +244,52 @@ async fn main() -> Result<()> {
             c.ping().await?;
             println!("scrolled {notches} notch(es) in {} datagrams", c.seq);
         }
+        Cmd::Type { text } => {
+            // Split at char boundaries into messages of at most 255 bytes.
+            let mut chunk = String::new();
+            for ch in text.chars() {
+                if chunk.len() + ch.len_utf8() > 255 {
+                    c.tcp(ClientMsg::Text { text: std::mem::take(&mut chunk) }).await?;
+                }
+                chunk.push(ch);
+            }
+            if !chunk.is_empty() {
+                c.tcp(ClientMsg::Text { text: chunk }).await?;
+            }
+            c.ping().await?;
+            println!("typed {:?}", text);
+        }
+        Cmd::Key { combo } => {
+            let usages = combo
+                .split('+')
+                .map(|name| keys::from_name(name.trim()).with_context(|| format!("unknown key {name:?}")))
+                .collect::<Result<Vec<_>>>()?;
+            for &usage in &usages {
+                c.tcp(ClientMsg::Key { usage, pressed: true }).await?;
+            }
+            for &usage in usages.iter().rev() {
+                c.tcp(ClientMsg::Key { usage, pressed: false }).await?;
+            }
+            c.ping().await?;
+            println!("pressed {combo}");
+        }
         Cmd::StuckTest { go_silent } => {
             c.tcp(ClientMsg::MouseButton {
                 button: MouseButton::Middle,
                 pressed: true,
             })
             .await?;
+            c.tcp(ClientMsg::Key {
+                usage: keys::usage::LEFT_SHIFT,
+                pressed: true,
+            })
+            .await?;
             c.ping().await?;
             if go_silent {
-                println!("holding middle button and going silent; server should release it within 3 s");
+                println!("holding middle button + shift and going silent; server should release them within 3 s");
                 tokio::time::sleep(Duration::from_secs(5)).await;
             } else {
-                println!("holding middle button and disconnecting; server should release it now");
+                println!("holding middle button + shift and disconnecting; server should release them now");
             }
         }
     }

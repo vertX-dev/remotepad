@@ -1,0 +1,61 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = "dev.remotepad"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "dev.remotepad"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    testOptions {
+        unitTests.all {
+            // RemoteClientServerTest talks to a real server when these are set
+            // (e.g. REMOTEPAD_SERVER=127.0.0.1:47800 REMOTEPAD_TOKEN=...).
+            it.environment("REMOTEPAD_SERVER", System.getenv("REMOTEPAD_SERVER") ?: "")
+            it.environment("REMOTEPAD_TOKEN", System.getenv("REMOTEPAD_TOKEN") ?: "")
+            it.outputs.upToDateWhen { false }
+            it.testLogging {
+                events("passed", "skipped", "failed", "standardOut")
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.kotlinx.coroutines.android)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+}
