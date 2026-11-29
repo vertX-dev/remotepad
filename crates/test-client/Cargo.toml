@@ -1,0 +1,11 @@
+[package]
+name = "remotepad-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+remotepad-protocol = { version = "0.1.0", path = "../protocol", features = ["tokio"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "macros", "io-util"] }
