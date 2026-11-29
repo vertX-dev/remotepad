@@ -77,6 +77,28 @@ fun triggerValue(fraction: Float): Float {
 const val TRIGGER_DEAD = 0.06f
 const val TRIGGER_FULL = 0.94f
 
+/**
+ * Charge-mode trigger: the value [dtMs] later. While [held] it climbs to 1
+ * over [chargeMs]. After letting go ([msSinceRelease] ago) it stays put for
+ * [dropDelayMs], then falls to 0 over [dropMs]. Pressing again mid-drop
+ * charges on from wherever it is.
+ */
+fun chargeStep(
+    value: Float,
+    held: Boolean,
+    msSinceRelease: Float,
+    dtMs: Float,
+    chargeMs: Int,
+    dropMs: Int,
+    dropDelayMs: Int,
+): Float {
+    if (held) return if (chargeMs <= 0) 1f else (value + dtMs / chargeMs).coerceAtMost(1f)
+    // Only the part of this frame after the wait counts as dropping.
+    val dropping = minOf(dtMs, msSinceRelease - dropDelayMs)
+    if (dropping <= 0f) return value
+    return if (dropMs <= 0) 0f else (value - dropping / dropMs).coerceAtLeast(0f)
+}
+
 /** Where a touch at ([x], [y]) is along a trigger of size [w] x [h], as 0..1. */
 fun PullDirection.fraction(x: Float, y: Float, w: Float, h: Float): Float = when (this) {
     PullDirection.Down -> y / h

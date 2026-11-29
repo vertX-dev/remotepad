@@ -92,7 +92,7 @@ fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-                ConnectionBadge(state)
+                ConnectionBadge(state) { vm.latencyOpen = true }
                 Spacer(Modifier.weight(1f))
                 TextButton({ vm.editLayout(layout.id) }, contentPadding = BAR_BUTTON_PADDING) { Text("Edit") }
                 TextButton({ vm.screen = Screen.Layouts }, contentPadding = BAR_BUTTON_PADDING) { Text("Layouts") }

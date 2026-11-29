@@ -64,6 +64,7 @@ import dev.remotepad.layout.KeyNames
 import dev.remotepad.layout.LockPoint
 import dev.remotepad.layout.PAD_NAMES
 import dev.remotepad.layout.PullDirection
+import dev.remotepad.layout.TriggerMode
 import dev.remotepad.layout.StickMode
 import dev.remotepad.layout.StickPresets
 import dev.remotepad.layout.StickZone
@@ -652,14 +653,45 @@ private fun DPadKeysTab(c: Control, onChange: (Control) -> Unit) {
 private fun TriggerTab(c: Control, onChange: (Control) -> Unit) {
     Section("Trigger")
     Chips(listOf("LT (left)" to true, "RT (right)" to false), c.leftTrigger) { onChange(c.copy(leftTrigger = it)) }
-    Section("Press harder by moving")
+    Section("How it presses")
+    Chips(listOf("Finger position" to TriggerMode.Position, "Hold to charge" to TriggerMode.Charge), c.triggerMode) {
+        onChange(c.copy(triggerMode = it))
+    }
+    val charge = c.triggerMode == TriggerMode.Charge
+    Section(if (charge) "Bar fills toward" else "Press harder by moving")
     Chips(
         listOf("↓ Down" to PullDirection.Down, "↑ Up" to PullDirection.Up, "→ Right" to PullDirection.Right, "← Left" to PullDirection.Left),
         c.pull,
     ) { onChange(c.copy(pull = it)) }
+    if (!charge) {
+        Hint(
+            "Touch the bar: the further along it your finger is, the harder the trigger presses (0–100%). " +
+                "The first few % count as released and the last few as fully pressed. Make it long for fine control.",
+        )
+        return
+    }
+    TimeSlider("Time to charge", c.chargeMs, "at once") { onChange(c.copy(chargeMs = it)) }
+    TimeSlider("Wait before dropping", c.dropDelayMs, "none") { onChange(c.copy(dropDelayMs = it)) }
+    TimeSlider("Time to drop", c.dropMs, "at once") { onChange(c.copy(dropMs = it)) }
     Hint(
-        "Touch the bar: the further along it your finger is, the harder the trigger presses (0–100%). " +
-            "The first few % count as released and the last few as fully pressed. Make it long for fine control.",
+        "Touch anywhere on the bar and hold: the trigger presses harder the longer you hold, reaching 100% after " +
+            "the charge time. Let go and it stays where it got to for the wait time, then drops back to 0 over the " +
+            "drop time (counted from 100%). Touch again before it's empty to charge on from there.",
+    )
+}
+
+/** A 0–3 s duration in 50 ms steps; [zero] names 0. */
+@Composable
+private fun TimeSlider(title: String, ms: Int, zero: String, onChange: (Int) -> Unit) {
+    Text("$title: " + when {
+        ms == 0 -> zero
+        ms < 1000 -> "$ms ms"
+        else -> "%.2f s".format(ms / 1000f)
+    })
+    Slider(
+        value = ms.toFloat(),
+        onValueChange = { onChange((it / 50f).roundToInt() * 50) },
+        valueRange = 0f..3000f,
     )
 }
 

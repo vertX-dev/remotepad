@@ -1,5 +1,7 @@
 package dev.remotepad.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -93,7 +95,7 @@ fun GamepadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
                 HoldPill("⊙", { pad.setButton(Pad.GUIDE, it) }, haptic, Modifier.size(36.dp, 36.dp))
                 HoldPill("Start", { pad.setButton(Pad.START, it) }, haptic, Modifier.size(48.dp, 36.dp))
             }
-            ConnectionBadge(state)
+            ConnectionBadge(state) { vm.latencyOpen = true }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { vm.screen = Screen.Touchpad }) { Text("Touchpad") }
         }
@@ -132,15 +134,17 @@ fun GamepadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
 }
 
 @Composable
-fun ConnectionBadge(state: ConnectionState.Connected) {
+fun ConnectionBadge(state: ConnectionState.Connected, onClick: () -> Unit) {
     val rtt = state.rttMs
-    val dot = when {
-        rtt == null -> MaterialTheme.colorScheme.outline
-        rtt < 15 -> Color(0xFF4CAF50)
-        rtt < 40 -> Color(0xFFFFC107)
-        else -> Color(0xFFF44336)
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val dot = latencyColor(rtt, MaterialTheme.colorScheme.outline)
+    // Tapping it opens the latency screen.
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(
             Modifier
                 .size(8.dp)

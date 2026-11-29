@@ -49,12 +49,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,6 +72,10 @@ import androidx.compose.ui.unit.dp
 import dev.remotepad.AppViewModel
 import dev.remotepad.gamepad.trackPointer
 import dev.remotepad.layout.Arrange
+import dev.remotepad.layout.Guide
+import dev.remotepad.layout.copy
+import dev.remotepad.layout.paste
+import dev.remotepad.layout.snapToGuides
 import dev.remotepad.layout.ButtonAction
 import dev.remotepad.layout.Control
 import dev.remotepad.layout.ControlType
@@ -97,6 +103,9 @@ import kotlin.math.roundToInt
 private val GRID = 8.dp
 private val MIN_CONTROL = 40.dp
 private val HANDLE = 28.dp
+/** How close (on screen) an edge or middle must come to another to snap to it. */
+private val GUIDE_SNAP = 6.dp
+private val GUIDE_COLOR = Color(0xFFFF4FA3)
 
 @Composable
 fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
@@ -117,6 +126,10 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
     var fineSteps by remember { mutableStateOf(false) }
     /** Drag-to-select rectangle, in screen fractions. */
     var marquee by remember { mutableStateOf<Arrange.Bounds?>(null) }
+    /** Snap guide lines shown while dragging. */
+    var guides by remember { mutableStateOf(emptyList<Guide>()) }
+    /** The canvas size in px, for copying and pasting at the same size on screen. */
+    var canvasPx by remember { mutableStateOf(Size.Zero) }
     var addMenu by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     val primary = draft.controls.find { it.id == primaryId }
@@ -241,6 +254,22 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                     contentPadding = BAR_BUTTON_PADDING,
                 ) { Text("Duplicate") }
                 TextButton(
+                    { vm.controlClip = Arrange.copy(draft.controls, selection, canvasPx.width, canvasPx.height) },
+                    enabled = selection.isNotEmpty(),
+                    contentPadding = BAR_BUTTON_PADDING,
+                ) { Text("Copy") }
+                TextButton(
+                    {
+                        vm.controlClip?.let { clip ->
+                            val (next, pasted) = Arrange.paste(draft.controls, clip, canvasPx.width, canvasPx.height)
+                            arrange { next }
+                            select(pasted)
+                        }
+                    },
+                    enabled = vm.controlClip != null,
+                    contentPadding = BAR_BUTTON_PADDING,
+                ) { Text(vm.controlClip?.controls?.size?.takeIf { it > 1 }?.let { "Paste $it" } ?: "Paste") }
+                TextButton(
                     { val gone = selection; arrange { cs -> cs.filterNot { it.id in gone } } },
                     enabled = selection.isNotEmpty(),
                     contentPadding = BAR_BUTTON_PADDING,
@@ -266,6 +295,9 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
             val dpX = with(density) { 1.dp.toPx() } / w
             val dpY = with(density) { 1.dp.toPx() } / h
             val minW = with(density) { MIN_CONTROL.toPx() } / w
+            val guideTolX = with(density) { GUIDE_SNAP.toPx() } / w
+            val guideTolY = with(density) { GUIDE_SNAP.toPx() } / h
+            SideEffect { canvasPx = Size(w, h) }
             val minH = with(density) { MIN_CONTROL.toPx() } / h
             val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
             val outline = MaterialTheme.colorScheme.outline
@@ -341,17 +373,26 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                         val start = draft.controls.find { it.id == c.id } ?: return@awaitEachGesture
                                         var raw = Offset(start.x * w, start.y * h)
                                         var travel = 0f
-                                        trackPointer(down.id) { change ->
-                                            val d = change.positionChange()
-                                            raw += d
-                                            travel += d.getDistance()
-                                            if (travel > viewConfiguration.touchSlop) {
-                                                val cur = draft.controls.find { it.id == c.id } ?: return@trackPointer
-                                                // The dragged control snaps to the grid; the rest of the selection keeps its distance.
-                                                val dx = snap(raw.x / w, stepX) - cur.x
-                                                val dy = snap(raw.y / h, stepY) - cur.y
-                                                arrange("move") { Arrange.moveBy(it, moving, dx, dy) }
+                                        try {
+                                            trackPointer(down.id) { change ->
+                                                val d = change.positionChange()
+                                                raw += d
+                                                travel += d.getDistance()
+                                                if (travel > viewConfiguration.touchSlop) {
+                                                    val cur = draft.controls.find { it.id == c.id } ?: return@trackPointer
+                                                    // Lining up with another control (or the middle) wins; otherwise the
+                                                    // dragged control snaps to the grid. The rest of the selection keeps its distance.
+                                                    val g = Arrange.snapToGuides(
+                                                        draft.controls, moving, raw.x / w - cur.x, raw.y / h - cur.y, guideTolX, guideTolY,
+                                                    )
+                                                    val dx = g.dx ?: (snap(raw.x / w, stepX) - cur.x)
+                                                    val dy = g.dy ?: (snap(raw.y / h, stepY) - cur.y)
+                                                    guides = g.guides
+                                                    arrange("move") { Arrange.moveBy(it, moving, dx, dy) }
+                                                }
                                             }
+                                        } finally {
+                                            guides = emptyList()
                                         }
                                         if (travel > viewConfiguration.touchSlop) {
                                             primaryId = c.id
@@ -384,6 +425,13 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                         cornerRadius = CornerRadius(pad * 3),
                         style = Stroke(width = 2.dp.toPx(), pathEffect = dash),
                     )
+                }
+                for (g in guides) {
+                    if (g.vertical) {
+                        drawLine(GUIDE_COLOR, Offset(g.at * w, 0f), Offset(g.at * w, h), strokeWidth = 1.5.dp.toPx())
+                    } else {
+                        drawLine(GUIDE_COLOR, Offset(0f, g.at * h), Offset(w, g.at * h), strokeWidth = 1.5.dp.toPx())
+                    }
                 }
                 marquee?.let { r ->
                     val tl = Offset(r.left * w, r.top * h)

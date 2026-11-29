@@ -138,6 +138,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!on) haptics.rumble(0f)
     }
 
+    /** Deliver touches as they happen instead of once per screen frame (see MainActivity). */
+    var lowLatencyTouch by mutableStateOf(prefs.getBoolean("lowLatencyTouch", true))
+        private set
+
+    fun changeLowLatencyTouch(on: Boolean) {
+        lowLatencyTouch = on
+        prefs.edit { putBoolean("lowLatencyTouch", on) }
+    }
+
+    /** The latency screen (tap the ms reading). */
+    var latencyOpen by mutableStateOf(false)
+
+    /** Controls copied in the layout editor, to paste into this or another layout. */
+    var controlClip by mutableStateOf<dev.remotepad.layout.ControlClip?>(null)
+
     fun changeAutoLayouts(on: Boolean) {
         autoLayouts = on
         prefs.edit { putBoolean("autoLayouts", on) }

@@ -84,4 +84,17 @@ class EditingTest {
         assertEquals(-1000, y)
         assertEquals(1f to -0.3f, m.stick(5f, -0.5f, 1f))
     }
+
+    @Test
+    fun chargeTriggerFillsWaitsAndDrops() {
+        // 500 ms to charge, 200 ms wait, 400 ms to drop.
+        fun step(v: Float, held: Boolean, since: Float, dt: Float) = chargeStep(v, held, since, dt, 500, 400, 200)
+        assertEquals(0.2f, step(0f, true, 0f, 100f), 1e-5f)
+        assertEquals(1f, step(0.9f, true, 0f, 100f), 1e-5f) // stops at full
+        assertEquals(1f, step(1f, false, 150f, 50f), 1e-5f) // still waiting
+        assertEquals(0.875f, step(1f, false, 250f, 100f), 1e-5f) // only the 50 ms after the wait count
+        assertEquals(0f, step(0.1f, false, 900f, 100f), 1e-5f)
+        assertEquals(1f, chargeStep(0f, true, 0f, 16f, 0, 0, 0), 0f) // 0 ms = at once
+        assertEquals(0f, chargeStep(1f, false, 16f, 16f, 0, 0, 0), 0f)
+    }
 }

@@ -80,8 +80,20 @@ when they're on the network; PCs that answer but aren't paired yet are listed wi
   replaces a key in all layouts, or only the ones you tick. It works inside combos (C → V
   turns Ctrl+C into Ctrl+V), in custom stick zones and D-pads. A WASD or arrow-key stick
   or D-pad becomes its custom-keys equivalent, so it keeps working the same.
-- **General:** connect automatically, a master switch for vibration, rumble from games,
-  and per-app layouts.
+- **General:** connect automatically, a master switch for vibration, low-latency touch,
+  rumble from games, and per-app layouts.
+
+**Latency:** tap the ms reading (touchpad, gamepad or layout screen) for a live graph of
+the round trip to the PC, with the typical value, spikes (95th percentile), jitter, and
+tips if it's slow. The phone pings 4× a second while it's open. What's done to keep
+latency low:
+- **Low-latency touch** (on by default): Android normally hands touches to apps once per
+  screen frame; this delivers each one as soon as the screen reports it, up to a frame
+  (8–16 ms) sooner.
+- Wi-Fi low-latency mode while connected, so the phone's Wi-Fi doesn't nap between
+  packets, which causes lag spikes.
+- No Nagle buffering on the TCP connection, and movement and the controller go over UDP,
+  where nothing waits for a lost packet.
 
 Tap **Keyboard** for the phone keyboard plus a panel of keys it doesn't have:
 
@@ -119,13 +131,19 @@ their relative positions, so you'll probably want to tidy it up in the editor.
 In the **editor**:
 - **+ Add** places a button, stick, D-pad, touchpad area, analog trigger or gyro aim.
 - Drag a control to move it, and drag the round handle to resize it. Everything snaps
-  to an 8 dp grid.
+  to an 8 dp grid. While dragging, pink **snap guides** appear when the selection's edge or
+  middle lines up with another control's edge or middle, or with the middle of the
+  screen, and it snaps exactly into line.
 - **Undo / Redo** (↶ ↷) step back and forward through every change: moves, resizes,
   settings, adds and deletes.
 - **Selecting several:** drag across the empty grid to select every control the
   rectangle touches, or turn on **Select many** and tap controls to add or remove them.
   Dragging any selected control moves the whole selection. **Duplicate** and **Delete**
   work on the whole selection.
+- **Copy / Paste** moves controls between layouts: select, **Copy**, open another layout
+  in the editor, **Paste**. Pasted controls keep their size on screen (so landscape
+  controls fit a vertical layout), shrink together if they don't fit, and keep their
+  settings and groups.
 - **Arrange** opens a panel beside the canvas (⇄ moves it to the other side):
   - a pad that nudges the selection by one grid step, or by 1 dp (tap the middle to
     switch). Hold an arrow to keep moving. The header shows position and size in dp.
@@ -161,9 +179,14 @@ In the **editor**:
       again, for example to auto-run.
   - **D-pad:** controller D-pad, arrow keys, WASD, or **custom keys** (pick each of
     the four).
-  - **Analog trigger:** a bar for LT or RT. The further your finger is along it in the
-    pull direction (down, up, left or right), the harder the trigger presses, from 0 to
-    100%. There's a small dead zone at the start and a full press near the end.
+  - **Analog trigger:** a bar for LT or RT, in one of two modes:
+    - **Finger position:** the further your finger is along it in the pull direction
+      (down, up, left or right), the harder the trigger presses, from 0 to 100%. There's a
+      small dead zone at the start and a full press near the end.
+    - **Hold to charge:** touch anywhere and hold; the press builds up over the **time to
+      charge**. Let go and it holds for the **wait before dropping**, then falls back over
+      the **time to drop**. Touching again before it's empty charges on from there. Each
+      time is 0–3 s (0 = at once).
   - **Gyro aim:** while you hold it (or after a tap, in toggle mode, or always), turning
     the phone moves the mouse, the right stick or the left stick. Settings: speed,
     inverting either axis, and *steering* (left/right from tilting the phone like a wheel
@@ -314,5 +337,5 @@ installers, UAC prompts). To control those, run the server as administrator.
 5. ~~QR pairing, auto-discovery, encryption, tray icon, start at login~~ ← done
 6. Polish: ~~analog triggers, per-control vibration, keybinds and named actions, tabbed
    control settings, undo/redo, gyro aiming, game rumble on the phone, per-app layouts,
-   vertical layouts, any keyboard layout on Linux (KDE)~~ ← done; still open: latency
-   tuning
+   vertical layouts, any keyboard layout on Linux (KDE), latency tuning and display,
+   arrange tools, snap guides, copy/paste between layouts, charge-mode triggers~~ ← done

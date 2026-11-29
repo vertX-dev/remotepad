@@ -55,6 +55,14 @@ class RemoteClient(private val scope: CoroutineScope) {
     private val _activeApp = MutableStateFlow<String?>(null)
     val activeApp: StateFlow<String?> = _activeApp.asStateFlow()
 
+    private val _rttHistory = MutableStateFlow<List<Double>>(emptyList())
+    /** Recent round-trip times (ms), oldest first; cleared when the connection ends. */
+    val rttHistory: StateFlow<List<Double>> = _rttHistory.asStateFlow()
+
+    /** Ping several times a second instead of once (the latency screen sets it while open). */
+    @Volatile
+    var fastPing = false
+
     /** Called (on an IO thread) when a game rumbles the controller: strong, weak 0..255. */
     @Volatile
     var onRumble: (Int, Int) -> Unit = { _, _ -> }
@@ -135,6 +143,7 @@ class RemoteClient(private val scope: CoroutineScope) {
         conn.close()
         _state.value = ConnectionState.Disconnected()
         _activeApp.value = null
+        _rttHistory.value = emptyList()
         onRumble(0, 0)
     }
 
@@ -291,7 +300,8 @@ class RemoteClient(private val scope: CoroutineScope) {
                 nonce++
                 pingSentAt[nonce] = System.nanoTime()
                 conn.reliable.trySend(ClientMsg.Ping(nonce))
-                delay(Protocol.HEARTBEAT_INTERVAL_MS)
+                // Faster while the latency screen is open, for a lively graph.
+                delay(if (fastPing) FAST_PING_MS else Protocol.HEARTBEAT_INTERVAL_MS)
             }
         }
         // TCP reader: pongs.
@@ -310,6 +320,7 @@ class RemoteClient(private val scope: CoroutineScope) {
                         _state.update { s ->
                             if (s is ConnectionState.Connected) s.copy(rttMs = rtt) else s
                         }
+                        _rttHistory.update { (it + rtt).takeLast(RTT_HISTORY) }
                         // Forget pings whose pongs never came.
                         pingSentAt.keys.removeAll { it < msg.nonce }
                     }
@@ -330,6 +341,7 @@ class RemoteClient(private val scope: CoroutineScope) {
                 conn.job.cancel()
                 conn.close()
                 _activeApp.value = null
+                _rttHistory.value = emptyList()
                 onRumble(0, 0)
                 _state.value = ConnectionState.Disconnected(
                     when (e) {
@@ -368,6 +380,8 @@ class RemoteClient(private val scope: CoroutineScope) {
     }
 
     companion object {
+        const val FAST_PING_MS = 250L
+        const val RTT_HISTORY = 120
         private const val CONNECT_TIMEOUT_MS = 3000
         private const val HANDSHAKE_TIMEOUT_MS = 5000
 

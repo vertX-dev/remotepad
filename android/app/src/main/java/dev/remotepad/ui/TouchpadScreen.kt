@@ -1,5 +1,6 @@
 package dev.remotepad.ui
 
+import androidx.compose.foundation.clickable
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -119,6 +120,7 @@ fun TouchpadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
             onGamepad = { vm.screen = Screen.Gamepad },
             onLayouts = { vm.screen = Screen.Layouts },
             onDisconnect = vm::disconnect,
+            onLatency = { vm.latencyOpen = true },
         )
         Touchpad(
             settings = vm.settings,
@@ -168,15 +170,11 @@ private fun StatusBar(
     onGamepad: () -> Unit,
     onLayouts: () -> Unit,
     onDisconnect: () -> Unit,
+    onLatency: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         val rtt = state.rttMs
-        val dotColor = when {
-            rtt == null -> MaterialTheme.colorScheme.outline
-            rtt < 15 -> Color(0xFF4CAF50)
-            rtt < 40 -> Color(0xFFFFC107)
-            else -> Color(0xFFF44336)
-        }
+        val dotColor = latencyColor(rtt, MaterialTheme.colorScheme.outline)
         Box(
             Modifier
                 .size(10.dp)
@@ -195,6 +193,10 @@ private fun StatusBar(
         Text(
             if (rtt == null) "" else "%.0f ms".format(rtt),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onLatency)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
         )
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onToggleKeyboard, contentPadding = COMPACT) {

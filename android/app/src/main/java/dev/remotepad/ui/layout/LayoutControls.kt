@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,8 @@ import dev.remotepad.layout.StickMode
 import dev.remotepad.layout.Vibration
 import dev.remotepad.layout.dpadDirKeys
 import dev.remotepad.layout.triggerValue
+import dev.remotepad.layout.TriggerMode
+import dev.remotepad.layout.chargeStep
 import dev.remotepad.layout.fraction
 import dev.remotepad.layout.ZoneTracker
 import dev.remotepad.layout.applyAction
@@ -293,17 +296,58 @@ private fun PlayDPad(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: 
     )
 }
 
+/** Trigger vibration: a pulse per step passed (if set), else a second tap on reaching a full press. */
+private class TriggerFeel {
+    private var atFull = false
+    private var step = 0
+
+    fun update(v: Float, c: Control, vibrate: Vibrate) {
+        val steps = c.triggerSteps
+        if (steps > 0) {
+            // A pulse each time it passes another step, stronger the further it's pressed.
+            val now = (v * steps).toInt().coerceAtMost(steps)
+            if (now > step) vibrate.feel(c, scale = v.coerceAtLeast(0.15f))
+            step = now
+        } else {
+            if (v >= 1f && !atFull) vibrate.feel(c)
+            atFull = v >= 1f || (atFull && v > 0.9f)
+        }
+    }
+}
+
 /**
- * Analog trigger: the further the finger is along the bar (in the pull
- * direction), the harder LT/RT is pressed.
+ * Analog trigger.
+ * - Position mode: the further the finger is along the bar (in the pull
+ *   direction), the harder LT/RT is pressed.
+ * - Charge mode: touching anywhere charges it up over time and letting go
+ *   lets it drop back (see [chargeStep]).
  */
 @Composable
 private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: Modifier) {
     var value by remember { mutableFloatStateOf(0f) }
+    var held by remember { mutableStateOf(false) }
     val control by rememberUpdatedState(c)
     DisposableEffect(c.leftTrigger) {
         val left = c.leftTrigger
         onDispose { sink.padTriggerValue(left, 0f) }
+    }
+    // Charge mode: step the value every frame while held or still dropping.
+    LaunchedEffect(held) {
+        if (!held && value <= 0f) return@LaunchedEffect
+        val feel = TriggerFeel()
+        var last = withFrameMillis { it }
+        val releasedAt = last
+        while (held || value > 0f) {
+            val now = withFrameMillis { it }
+            val cc = control
+            val v = chargeStep(value, held, (now - releasedAt).toFloat(), (now - last).toFloat(), cc.chargeMs, cc.dropMs, cc.dropDelayMs)
+            last = now
+            if (v != value) {
+                if (v > value) feel.update(v, cc, vibrate)
+                value = v
+                sink.padTriggerValue(cc.leftTrigger, v)
+            }
+        }
     }
     TriggerBar(
         c.displayLabel(),
@@ -314,23 +358,21 @@ private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: Vibrate, modifie
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
                 vibrate.feel(control)
-                var atFull = false
-                var step = 0
+                if (control.triggerMode == TriggerMode.Charge) {
+                    held = true
+                    try {
+                        trackPointer(down.id) {}
+                    } finally {
+                        held = false
+                    }
+                    return@awaitEachGesture
+                }
+                val feel = TriggerFeel()
                 fun update(p: Offset) {
                     val v = triggerValue(control.pull.fraction(p.x, p.y, size.width.toFloat(), size.height.toFloat()))
                     value = v
                     sink.padTriggerValue(control.leftTrigger, v)
-                    val steps = control.triggerSteps
-                    if (steps > 0) {
-                        // A pulse each time it passes another step, stronger the further it's pressed.
-                        val now = (v * steps).toInt().coerceAtMost(steps)
-                        if (now > step) vibrate.feel(control, scale = v.coerceAtLeast(0.15f))
-                        step = now
-                    } else {
-                        // A second tap of vibration when it bottoms out.
-                        if (v >= 1f && !atFull) vibrate.feel(control)
-                        atFull = v >= 1f || (atFull && v > 0.9f)
-                    }
+                    feel.update(v, control, vibrate)
                 }
                 update(down.position)
                 try {
@@ -341,12 +383,13 @@ private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: Vibrate, modifie
                 }
             }
         },
+        charge = c.triggerMode == TriggerMode.Charge,
     )
 }
 
 /** The trigger's bar: fills from the start edge in the pull direction. */
 @Composable
-fun TriggerBar(label: String, value: Float, pull: PullDirection, modifier: Modifier = Modifier) {
+fun TriggerBar(label: String, value: Float, pull: PullDirection, modifier: Modifier = Modifier, charge: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val fill = colors.primary
     Box(
@@ -372,7 +415,7 @@ fun TriggerBar(label: String, value: Float, pull: PullDirection, modifier: Modif
             PullDirection.Left -> "◀"
         }
         Text(
-            if (value > 0f) "$label ${(value * 100).roundToInt()}%" else "$label $arrow",
+            if (value > 0f) "$label ${(value * 100).roundToInt()}%" else if (charge) "$label hold" else "$label $arrow",
             color = if (value > 0.5f) colors.onPrimary else colors.onSurface,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,

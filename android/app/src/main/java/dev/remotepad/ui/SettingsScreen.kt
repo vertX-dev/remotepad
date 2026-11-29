@@ -113,6 +113,12 @@ private fun GeneralTab(vm: AppViewModel) {
     ) {
         SwitchRow("Connect automatically", "When the last-used PC is found on the network", vm.autoConnect, vm::changeAutoConnect)
         SwitchRow("Vibration", "Lets layout controls vibrate (each control sets its own strength)", vm.vibrationEnabled, vm::changeVibration)
+        SwitchRow(
+            "Low-latency touch",
+            "Send touches as soon as the screen reports them, not once per frame (up to a frame quicker, a little more battery)",
+            vm.lowLatencyTouch,
+            vm::changeLowLatencyTouch,
+        )
         SwitchRow("Rumble from games", "When a game vibrates the controller, the phone vibrates", vm.rumbleEnabled, vm::changeRumble)
         SwitchRow(
             "Switch layouts by app",

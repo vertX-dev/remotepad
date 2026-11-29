@@ -133,3 +133,85 @@ object Arrange {
         it.x < r.right && it.x + it.w > r.left && it.y < r.bottom && it.y + it.h > r.top
     }.map { it.id }.toSet()
 }
+
+/** A vertical (x = [at]) or horizontal (y = [at]) line the selection lined up with while dragging. */
+data class Guide(val vertical: Boolean, val at: Float)
+
+/** [dx] / [dy]: the move adjusted to line up, or null where nothing was close enough. */
+data class GuideSnap(val dx: Float?, val dy: Float?, val guides: List<Guide>)
+
+/** Controls copied in the editor, with the canvas size (px) they were copied from. */
+data class ControlClip(val controls: List<Control>, val width: Float, val height: Float)
+
+/**
+ * Snap guides: if moving the selection by ([dx], [dy]) brings one of its
+ * edges or its middle within [tolX] / [tolY] of another control's edge or
+ * middle (or the screen's middle), adjust the move to line them up exactly.
+ */
+fun Arrange.snapToGuides(controls: List<Control>, ids: Set<String>, dx: Float, dy: Float, tolX: Float, tolY: Float): GuideSnap {
+    val sel = controls.filter { it.id in ids }
+    val others = controls.filter { it.id !in ids }
+    if (sel.isEmpty()) return GuideSnap(null, null, emptyList())
+    val b0 = bounds(sel)
+    val b = Arrange.Bounds(b0.left + dx, b0.top + dy, b0.right + dx, b0.bottom + dy)
+    val xs = others.flatMap { listOf(it.x, it.x + it.w / 2, it.x + it.w) } + 0.5f
+    val ys = others.flatMap { listOf(it.y, it.y + it.h / 2, it.y + it.h) } + 0.5f
+
+    fun best(edges: List<Float>, targets: List<Float>, tol: Float): Float? {
+        var bestD: Float? = null
+        for (e in edges) for (t in targets) {
+            val d = t - e
+            if (kotlin.math.abs(d) <= tol && (bestD == null || kotlin.math.abs(d) < kotlin.math.abs(bestD))) bestD = d
+        }
+        return bestD
+    }
+    val ax = best(listOf(b.left, b.centerX, b.right), xs, tolX)
+    val ay = best(listOf(b.top, b.centerY, b.bottom), ys, tolY)
+    val guides = buildList {
+        val eps = 1e-4f
+        if (ax != null) {
+            val edges = listOf(b.left + ax, b.centerX + ax, b.right + ax)
+            xs.filter { t -> edges.any { kotlin.math.abs(it - t) < eps } }.distinct().forEach { add(Guide(true, it)) }
+        }
+        if (ay != null) {
+            val edges = listOf(b.top + ay, b.centerY + ay, b.bottom + ay)
+            ys.filter { t -> edges.any { kotlin.math.abs(it - t) < eps } }.distinct().forEach { add(Guide(false, it)) }
+        }
+    }
+    return GuideSnap(ax?.let { dx + it }, ay?.let { dy + it }, guides)
+}
+
+fun Arrange.copy(controls: List<Control>, ids: Set<String>, width: Float, height: Float): ControlClip? {
+    val sel = controls.filter { it.id in ids }
+    return if (sel.isEmpty()) null else ControlClip(sel, width, height)
+}
+
+/**
+ * Pastes [clip] into a layout whose canvas is [width] x [height] px. The
+ * controls keep their size on screen (so a landscape copy fits a vertical
+ * layout), shrink together if they don't fit, and land where they were,
+ * nudged on screen. Pasting onto an exact copy offsets them a little.
+ * Returns the new list and the pasted controls' ids.
+ */
+fun Arrange.paste(controls: List<Control>, clip: ControlClip, width: Float, height: Float): Pair<List<Control>, Set<String>> {
+    if (clip.controls.isEmpty() || width <= 0f || height <= 0f) return controls to emptySet()
+    val sx = clip.width / width
+    val sy = clip.height / height
+    var cs = clip.controls.map { it.copy(x = it.x * sx, y = it.y * sy, w = it.w * sx, h = it.h * sy) }
+    val b = bounds(cs)
+    val k = minOf(1f, 1f / b.width, 1f / b.height)
+    if (k < 1f) cs = cs.map { it.copy(x = b.left + (it.x - b.left) * k, y = b.top + (it.y - b.top) * k, w = it.w * k, h = it.h * k) }
+    // Same middle as where they were copied from, kept on screen.
+    val orig = bounds(clip.controls)
+    val nb = bounds(cs)
+    var dx = (orig.centerX - nb.centerX).coerceIn(-nb.left, 1f - nb.right)
+    var dy = (orig.centerY - nb.centerY).coerceIn(-nb.top, 1f - nb.bottom)
+    val exact = cs.any { p -> controls.any { c -> c.type == p.type && kotlin.math.abs(c.x - (p.x + dx)) < 1e-3f && kotlin.math.abs(c.y - (p.y + dy)) < 1e-3f } }
+    if (exact) {
+        dx = (dx + 0.03f).coerceIn(-nb.left, 1f - nb.right)
+        dy = (dy + 0.05f).coerceIn(-nb.top, 1f - nb.bottom)
+    }
+    val groups = cs.mapNotNull { it.group }.distinct().associateWith { newId() }
+    val pasted = cs.map { it.copy(id = newId(), x = it.x + dx, y = it.y + dy, group = it.group?.let(groups::get)) }
+    return controls + pasted to pasted.map { it.id }.toSet()
+}

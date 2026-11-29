@@ -38,6 +38,10 @@ enum class Vibration { Off, Light, Medium, Strong }
 @Serializable
 enum class PullDirection { Down, Up, Right, Left }
 
+/** Trigger: [Position] follows the finger along the bar; [Charge] builds up the longer it's held. */
+@Serializable
+enum class TriggerMode { Position, Charge }
+
 /** What a stick does. [Custom] uses the control's [Control.zones]. */
 @Serializable
 enum class StickMode { LeftStick, RightStick, Mouse, Wasd, Arrows, Custom }
@@ -105,6 +109,13 @@ data class Control(
     val leftTrigger: Boolean = true,
     /** Trigger: which way the finger moves to press harder. */
     val pull: PullDirection = PullDirection.Down,
+    val triggerMode: TriggerMode = TriggerMode.Position,
+    /** Charge mode: ms from released to fully pressed while held (0 = at once). */
+    val chargeMs: Int = 600,
+    /** Charge mode: ms from fully pressed back to released after letting go (0 = at once). */
+    val dropMs: Int = 300,
+    /** Charge mode: ms the value stays put after letting go before it starts dropping. */
+    val dropDelayMs: Int = 0,
     val vibration: Vibration = Vibration.Light,
     /** Buttons: vibrate when released too. */
     val vibrateOnRelease: Boolean = false,

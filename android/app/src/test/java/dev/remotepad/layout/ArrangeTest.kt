@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class ArrangeTest {
     private fun box(id: String, x: Float, y: Float, w: Float = 0.1f, h: Float = 0.1f, group: String? = null) =
@@ -92,5 +93,48 @@ class ArrangeTest {
     fun dragRectangleSelectsWhatItTouches() {
         val cs = listOf(box("a", 0f, 0f), box("b", 0.5f, 0.5f))
         assertEquals(setOf("a"), Arrange.inside(cs, Arrange.Bounds(0.05f, 0.05f, 0.3f, 0.3f)))
+    }
+
+    @Test
+    fun guidesSnapToNeighboursAndTheMiddle() {
+        val cs = listOf(box("a", 0.1f, 0.1f), box("b", 0.5f, 0.62f, w = 0.2f))
+        // Dragging b so its left edge is 0.01 off a's left edge: snaps onto it.
+        val g = Arrange.snapToGuides(cs, setOf("b"), -0.39f, 0f, 0.02f, 0.02f)
+        assertEquals(-0.4f, g.dx!!, eps)
+        assertNull(g.dy) // b (0.62–0.72) isn't near the middle or a's edges
+        // Both lines show: left on a's left, and b's middle (0.2) on a's right.
+        assertEquals(listOf(Guide(true, 0.1f), Guide(true, 0.2f)), g.guides.map { Guide(it.vertical, (it.at * 1000).roundToInt() / 1000f) })
+        // Nothing nearby: no snap.
+        val none = Arrange.snapToGuides(cs, setOf("b"), 0.07f, 0.13f, 0.01f, 0.01f)
+        assertNull(none.dx)
+        assertNull(none.dy)
+        // Centered on the screen's middle.
+        val mid = Arrange.snapToGuides(cs, setOf("b"), -0.095f, 0f, 0.01f, 0.01f)
+        assertEquals(-0.1f, mid.dx!!, eps)
+    }
+
+    @Test
+    fun pasteKeepsOnScreenSizeAcrossOrientations() {
+        // Copied from a 2000 x 1000 px landscape canvas, pasted into 1000 x 2000 portrait.
+        val clip = ControlClip(listOf(box("a", 0.1f, 0.2f, w = 0.1f, h = 0.2f)), 2000f, 1000f)
+        val (out, ids) = Arrange.paste(emptyList(), clip, 1000f, 2000f)
+        val p = out.first { it.id in ids }
+        assertEquals(0.2f, p.w, eps) // 200 px of 1000
+        assertEquals(0.1f, p.h, eps) // 200 px of 2000
+        assertNotEquals("a", p.id)
+    }
+
+    @Test
+    fun pasteShrinksWhatDoesNotFitAndOffsetsExactCopies() {
+        val wide = ControlClip(listOf(box("a", 0f, 0f, w = 1f, h = 0.2f)), 2000f, 1000f)
+        val (out, _) = Arrange.paste(emptyList(), wide, 1000f, 2000f)
+        assertEquals(1f, out.single().w, eps) // would be 2.0 wide: shrunk to fit
+        assertEquals(0.05f, out.single().h, eps) // shrunk by the same factor
+        val existing = listOf(box("a", 0.3f, 0.3f))
+        val same = ControlClip(existing, 1000f, 1000f)
+        val (twice, ids) = Arrange.paste(existing, same, 1000f, 1000f)
+        val p = twice.first { it.id in ids }
+        assertEquals(0.33f, p.x, eps)
+        assertEquals(0.35f, p.y, eps)
     }
 }
