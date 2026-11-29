@@ -113,6 +113,8 @@ fun LayoutsScreen(vm: AppViewModel) {
                     },
                     onDelete = { deleting = layout },
                     onApps = { editingApps = layout },
+                    // Controls keep their place as fractions of the screen; rearrange them in the editor.
+                    onFlip = { vm.saveLayout(layout.copy(portrait = !layout.portrait)) },
                 )
             }
         }
@@ -169,6 +171,7 @@ private fun LayoutCard(
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onApps: () -> Unit,
+    onFlip: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
@@ -177,6 +180,7 @@ private fun LayoutCard(
             Text(
                 buildString {
                     append("${layout.controls.size} controls")
+                    if (layout.portrait) append(" · vertical")
                     if (layout.usesGamepad()) append(" · uses a controller")
                     if (layout.apps.isNotEmpty()) append(" · opens for ${layout.apps.joinToString(", ")}")
                 },
@@ -193,6 +197,10 @@ private fun LayoutCard(
                         DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                         DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; onDuplicate() })
                         DropdownMenuItem(text = { Text("Auto-open for apps…") }, onClick = { menu = false; onApps() })
+                        DropdownMenuItem(
+                            text = { Text(if (layout.portrait) "Make horizontal" else "Make vertical") },
+                            onClick = { menu = false; onFlip() },
+                        )
                         DropdownMenuItem(text = { Text("Copy to clipboard (share)") }, onClick = { menu = false; onShare() })
                         DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
                     }

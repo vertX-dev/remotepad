@@ -1,4 +1,4 @@
-# RemotePad protocol, version 4
+# RemotePad protocol, version 5
 
 The reference implementation is `crates/protocol` (`lib.rs` for messages, `crypto.rs`
 for keys and encryption). Its tests `known_byte_layout` and `known_vectors` pin
@@ -57,7 +57,7 @@ Every connection derives fresh session keys:
 ```
 salt = client_nonce (16) ‖ server_nonce (16) ‖ server_id (16)
 ikm  = secret (connect)  or  the code's 16 ASCII characters (pair)
-info = "remotepad v4 connect"  or  "remotepad v4 pair"
+info = "remotepad v4 connect"  or  "remotepad v4 pair"   (unchanged since v4)
 okm  = HKDF-SHA256(salt, ikm, info, 96 bytes)
 c2s_tcp = okm[0..32]   s2c_tcp = okm[32..64]   c2s_udp = okm[64..96]
 ```
@@ -144,8 +144,10 @@ it holds and unplugs its controller.
   longer than 255 bytes at character boundaries.
   - Windows types with the foreground window's keyboard layout, and sends the character
     directly when no key types it.
-  - Linux assumes the active layout is US and skips characters that aren't on a US
-    keyboard.
+  - Linux on KDE Plasma types with the desktop's layouts. It uses the active layout
+    when that has the character, otherwise it switches to another configured layout for
+    that character and back. Other Linux desktops assume US. Characters no layout has
+    are skipped.
 - **Gamepad** is the full state of a virtual Xbox 360 controller.
   - The first one plugs a controller into the PC, and each session gets its own.
   - Button bits are the same as XInput's: `0x0001`–`0x0008` D-pad up, down, left, right;
@@ -165,19 +167,30 @@ it holds and unplugs its controller.
 | 0x85 | Paired    | `id device_id`, `secret`                                         |
 | 0x81 | Welcome   | `u16 version`, `u64 session_id`, `u16 udp_port`, `str server_name` |
 | 0x82 | Pong      | `u32 nonce` (copied from the Ping)                               |
+| 0x86 | Rumble    | `u8 strong`, `u8 weak` (0–255 each; `0, 0` stops)                |
+| 0x87 | ActiveApp | `str name`                                                       |
+
+- **Rumble** is the game's force feedback on this session's controller: the strong
+  (low-frequency) and weak (high-frequency) motor. The server sends it on every change.
+  The phone vibrates until the next Rumble, so a `0, 0` always follows.
+- **ActiveApp** names the app in front on the PC, sent after Welcome and whenever it
+  changes, for per-app layouts. On KDE it's the window's app id (`firefox`,
+  `steam_app_1245620`), and on Windows the program name without `.exe` (`chrome`).
+  Servers that can't tell never send it.
 
 ## Example bytes
 
 ```
-Hello {v4, pair, device 0…0, nonce 11…11, "P"}
-  01 00 04 02 [16 × 00] [16 × 11] 01 50
+Hello {v5, pair, device 0…0, nonce 11…11, "P"}
+  01 00 05 02 [16 × 00] [16 × 11] 01 50
 UDP header, session 0x0102030405060708, counter 3
   52 50 01 02 03 04 05 06 07 08 00 00 00 00 00 00 00 03
-Discovery reply {v4, id EE…EE, port 47800, "pc"}
-  52 44 52 31 00 04 [16 × EE] BA B8 02 70 63
+Discovery reply {v5, id EE…EE, port 47800, "pc"}
+  52 44 52 31 00 05 [16 × EE] BA B8 02 70 63
 MouseMove {dx: 1, dy: -2}   10 00 01 FF FE
 Key {A, pressed}            20 00 04 01
 Text {"hi"}                 21 02 68 69
+Rumble {200, 10}            86 C8 0A
 ```
 
 Crypto test vectors (secret `07`×32, client nonce `01`×16, server nonce `02`×16, server

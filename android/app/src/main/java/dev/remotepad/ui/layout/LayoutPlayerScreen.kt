@@ -39,7 +39,7 @@ import dev.remotepad.layout.Layout
 import dev.remotepad.layout.usesGamepad
 import dev.remotepad.net.ConnectionState
 import dev.remotepad.ui.ConnectionBadge
-import dev.remotepad.ui.LandscapeFullscreen
+import dev.remotepad.ui.ControlFullscreen
 
 /** Height of the bar above a layout's control area (player and editor). */
 val LAYOUT_BAR_HEIGHT = 36.dp
@@ -48,7 +48,7 @@ val BAR_BUTTON_PADDING = PaddingValues(horizontal = 10.dp)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.Connected) {
-    LandscapeFullscreen()
+    ControlFullscreen(layout.portrait)
     BackHandler { vm.screen = Screen.Layouts }
 
     // Only layouts with controller parts plug a controller into the PC.
@@ -82,13 +82,16 @@ fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    layout.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                if (!layout.portrait) {
+                    // Upright there's only room for the buttons.
+                    Text(
+                        layout.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 ConnectionBadge(state)
                 Spacer(Modifier.weight(1f))
                 TextButton({ vm.editLayout(layout.id) }, contentPadding = BAR_BUTTON_PADDING) { Text("Edit") }

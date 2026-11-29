@@ -15,6 +15,8 @@ data class Layout(
     val controls: List<Control> = emptyList(),
     /** PC apps this layout opens for (matched against the app name, any case). */
     val apps: List<String> = emptyList(),
+    /** Shown upright (portrait) instead of sideways. */
+    val portrait: Boolean = false,
 )
 
 @Serializable

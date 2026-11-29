@@ -17,6 +17,8 @@ mod dry_run;
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+mod xkb_typing;
 
 /// What the OS should do. Values are already validated and in OS units
 /// (pixels for movement, 1/120 notch for scroll, HID usages for keys).

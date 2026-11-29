@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -115,16 +116,19 @@ fun PropertiesPanel(
     onDelete: () -> Unit,
     preview: Vibrate,
     modifier: Modifier = Modifier,
+    /** Upright layouts: a panel across the bottom instead of down the side. */
+    portrait: Boolean = false,
 ) {
     val tabs = tabsFor(c)
     var tab by remember(c.id) { mutableStateOf(tabs.first()) }
     val current = if (tab in tabs) tab else tabs.first()
 
     Surface(
-        modifier
-            .fillMaxHeight()
-            .fillMaxWidth(0.68f)
-            .widthIn(max = 640.dp),
+        if (portrait) {
+            modifier.fillMaxWidth().fillMaxHeight(0.62f)
+        } else {
+            modifier.fillMaxHeight().fillMaxWidth(0.68f).widthIn(max = 640.dp)
+        },
         shape = RoundedCornerShape(16.dp),
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
@@ -460,9 +464,9 @@ private fun ZonesTab(c: Control, onChange: (Control) -> Unit) {
                 ActionNameField(z.name) { set(z.copy(name = it)) }
                 KeyComboPicker(z.usages) { set(z.copy(usages = it)) }
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ZonePreview(zones, c.locks, i, onSelect = { selected = it }, Modifier.size(150.dp))
-                    Column(Modifier.weight(1f)) {
+                BoxWithConstraints {
+                    val narrow = maxWidth < 330.dp
+                    val sliders: @Composable () -> Unit = {
                         Text("Direction: ${directionName(z.angle)}")
                         Slider(z.angle, { set(z.copy(angle = roundTo(it, 5f) % 360f)) }, valueRange = 0f..355f)
                         Text("Width: ${z.width.roundToInt()}°")
@@ -476,6 +480,17 @@ private fun ZonesTab(c: Control, onChange: (Control) -> Unit) {
                             },
                             valueRange = 0f..1f,
                         )
+                    }
+                    if (narrow) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ZonePreview(zones, c.locks, i, onSelect = { selected = it }, Modifier.size(130.dp).align(Alignment.CenterHorizontally))
+                            sliders()
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ZonePreview(zones, c.locks, i, onSelect = { selected = it }, Modifier.size(150.dp))
+                            Column(Modifier.weight(1f)) { sliders() }
+                        }
                     }
                 }
                 Hint("Where zones overlap, both zones' keys are held. Tap the circle to pick a zone.")

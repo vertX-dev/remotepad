@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -77,6 +78,7 @@ import dev.remotepad.layout.LockPoint
 import dev.remotepad.layout.StickMode
 import dev.remotepad.layout.StickPresets
 import dev.remotepad.layout.StickZone
+import dev.remotepad.layout.Vibration
 import dev.remotepad.layout.angleDiff
 import dev.remotepad.layout.angleOf
 import dev.remotepad.layout.position
@@ -85,7 +87,7 @@ import dev.remotepad.layout.newId
 import dev.remotepad.layout.snap
 import dev.remotepad.protocol.Keys
 import dev.remotepad.protocol.MouseButton
-import dev.remotepad.ui.LandscapeFullscreen
+import dev.remotepad.ui.ControlFullscreen
 import kotlin.math.roundToInt
 
 private val GRID = 8.dp
@@ -94,7 +96,7 @@ private val HANDLE = 28.dp
 
 @Composable
 fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
-    LandscapeFullscreen()
+    ControlFullscreen(original.portrait)
     val history = remember(original.id) { EditHistory(original) }
     var draft by remember(original.id) { mutableStateOf(original) }
     var canUndo by remember(original.id) { mutableStateOf(false) }
@@ -156,18 +158,22 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
             Modifier
                 .fillMaxWidth()
                 .height(LAYOUT_BAR_HEIGHT)
+                // Upright the buttons don't fit: let the bar scroll sideways.
+                .then(if (draft.portrait) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                "Editing: ${draft.name}",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.weight(1f))
+            if (!draft.portrait) {
+                Text(
+                    "Editing: ${draft.name}",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.weight(1f))
+            }
             TextButton(::undo, enabled = canUndo, contentPadding = BAR_BUTTON_PADDING) { Text("↶ Undo") }
             TextButton(::redo, enabled = canRedo, contentPadding = BAR_BUTTON_PADDING) { Text("↷ Redo") }
             Box {
@@ -338,7 +344,8 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                     onClose = { showProps = false },
                     onDelete = { remove(selected.id) },
                     preview = { level, ms, scale -> vm.haptics.play(level, ms, scale) },
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                    portrait = draft.portrait,
+                    modifier = Modifier.align(if (draft.portrait) Alignment.BottomCenter else Alignment.CenterEnd),
                 )
             }
         }
@@ -361,7 +368,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
 private fun newControl(type: ControlType): Control = when (type) {
     ControlType.Button -> Control(
         type = type, x = 0.45f, y = 0.4f, w = 0.1f, h = 0.2f,
-        action = ButtonAction.Keys(listOf(Keys.SPACE)),
+        action = ButtonAction.Keys(listOf(Keys.SPACE)), vibration = Vibration.Off,
     )
     ControlType.Stick -> Control(type = type, stick = StickMode.Wasd, x = 0.38f, y = 0.25f, w = 0.24f, h = 0.5f)
     ControlType.DPad -> Control(type = type, dpad = DPadMode.Arrows, x = 0.42f, y = 0.3f, w = 0.16f, h = 0.36f)

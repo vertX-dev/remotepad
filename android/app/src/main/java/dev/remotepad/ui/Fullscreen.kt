@@ -9,16 +9,21 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
+/** Landscape full screen (see [ControlFullscreen]). */
+@Composable
+fun LandscapeFullscreen() = ControlFullscreen(portrait = false)
+
 /**
- * While in composition: landscape, system bars hidden (swipe to peek), screen
- * kept on. Restores everything when it leaves.
+ * While in composition: landscape (or portrait), system bars hidden (swipe to
+ * peek), screen kept on. Restores everything when it leaves.
  */
 @Composable
-fun LandscapeFullscreen() {
+fun ControlFullscreen(portrait: Boolean) {
     val activity = LocalActivity.current
     val view = LocalView.current
-    DisposableEffect(Unit) {
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    DisposableEffect(portrait) {
+        activity?.requestedOrientation =
+            if (portrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val bars = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
         bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.hide(WindowInsetsCompat.Type.systemBars())

@@ -38,7 +38,7 @@ class LayoutTest {
 
     @Test
     fun templatesStayInsideTheScreen() {
-        for (layout in Templates.defaults()) for (c in layout.controls) {
+        for (layout in Templates.all.map { it.second() }) for (c in layout.controls) {
             assertTrue("${layout.name}/${c.displayLabel()} x", c.x >= 0f && c.x + c.w <= 1.001f)
             assertTrue("${layout.name}/${c.displayLabel()} y", c.y >= 0f && c.y + c.h <= 1.001f)
         }

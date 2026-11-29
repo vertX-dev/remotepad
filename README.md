@@ -74,11 +74,14 @@ when they're on the network; PCs that answer but aren't paired yet are listed wi
 
 **Settings** (on the first screen and in Layouts) has three tabs:
 - **Touchpad:** pointer speed, acceleration, scroll speed, natural scrolling.
-- **Keybinds:** every keyboard key your layouts press, with where it's used. **Change**
+- **Keybinds:** **By action** lists your named actions (see *Action name* below) with
+  their keys, and **Change** sets new keys for that action in every layout. **By key**
+  lists every keyboard key your layouts press, with where it's used. **Change**
   replaces a key in all layouts, or only the ones you tick. It works inside combos (C → V
   turns Ctrl+C into Ctrl+V), in custom stick zones and D-pads. A WASD or arrow-key stick
   or D-pad becomes its custom-keys equivalent, so it keeps working the same.
-- **General:** connect automatically, and a master switch for vibration.
+- **General:** connect automatically, a master switch for vibration, rumble from games,
+  and per-app layouts.
 
 Tap **Keyboard** for the phone keyboard plus a panel of keys it doesn't have:
 
@@ -103,15 +106,22 @@ Tap **Gamepad** for a landscape, full-screen Xbox controller:
 
 ### Custom layouts
 
-Tap **Layouts** to build your own screens. Three ready-made ones are included:
+Tap **Layouts** to build your own screens. Ready-made ones are included:
 **Shooter** (WASD stick, mouse-look area, Fire/Aim/Jump, number keys, ⌨ for chat), **Xbox
-controller** (with analog triggers) and **Media & slides**. **+ New** starts from any of them or from a blank
-screen.
+controller** (with analog triggers), **Media & slides**, and the vertical **Vertical
+remote** (touchpad, arrows, Back/Select, volume, Alt+Tab). **+ New** starts from any of them
+or from a blank screen, landscape or vertical.
 
-In the **editor** (landscape):
-- **+ Add** places a button, stick, D-pad, touchpad area or analog trigger.
+A layout is landscape or **vertical** (portrait). The player and editor turn the screen to
+match. **More → Make vertical / Make horizontal** flips an existing layout; controls keep
+their relative positions, so you'll probably want to tidy it up in the editor.
+
+In the **editor**:
+- **+ Add** places a button, stick, D-pad, touchpad area, analog trigger or gyro aim.
 - Drag a control to move it, and drag the round handle to resize it. Everything snaps
   to an 8 dp grid.
+- **Undo / Redo** (↶ ↷) step back and forward through every change: moves, resizes,
+  settings, adds and deletes.
 - Tap a selected control again (or use **Settings**) to open its settings. Categories
   run down the left (Action, Mode, Zones, Lock points, Feel, Look...). Lists such as a
   stick's zones or lock points get their own side list, so you switch between them
@@ -121,6 +131,9 @@ In the **editor** (landscape):
     controller button or trigger, text to type, or **Phone keyboard**, which shows the
     phone keyboard over the layout so you can type to the PC. It can be *hold* or
     *toggle* (tap on, tap off), rounded or circular.
+  - **Action name** (buttons and custom stick zones, optional): a name such as *Jump* or
+    *Reload*. Named actions are listed in **Settings → Keybinds → By action**, where you
+    change their keys across all layouts at once.
   - **Stick:** controller left or right stick, mouse movement (with a speed setting),
     WASD, arrow keys, or **Custom keys**. The center either follows your thumb or is
     fixed in the middle of the area.
@@ -136,15 +149,31 @@ In the **editor** (landscape):
   - **Analog trigger:** a bar for LT or RT. The further your finger is along it in the
     pull direction (down, up, left or right), the harder the trigger presses, from 0 to
     100%. There's a small dead zone at the start and a full press near the end.
-  - **Feel (every control):** vibration Off, Light, Medium or Strong, with a "Try it"
-    button. Buttons vibrate on press (optionally on release too), D-pads on direction
+  - **Gyro aim:** while you hold it (or after a tap, in toggle mode, or always), turning
+    the phone moves the mouse, the right stick or the left stick. Settings: speed,
+    inverting either axis, and *steering* (left/right from tilting the phone like a wheel
+    instead of turning it).
+  - **Feel (every control):** vibration Off, Light, Medium or Strong, a length (a short
+    click up to a long buzz) and a "Try it" button. New buttons start with vibration off;
+    other controls start on Light. Buttons vibrate on press (optionally on release too), D-pads on direction
     change, key sticks when a key goes down, triggers on touch and on reaching a full
-    press, and touchpad areas on taps.
+    press, and touchpad areas on taps. Analog triggers can also **pulse while pressing**:
+    a pulse each time the press passes another of up to 10 steps, stronger the harder it's pressed.
   - **Touchpad area:** a mouse touchpad, for example for mouse-look.
 - **Done** (or Back) saves. **Discard** throws the changes away.
 
 Layouts are stored on the phone. **More → Copy to clipboard** shares one as text, and
-**Import** reads one from the clipboard. A layout only plugs a controller into the PC
+**Import** reads one from the clipboard.
+
+**Per-app layouts:** **More → Auto-open for apps…** links a layout to PC apps (tap *Add
+"…" (in front now)* while the app is in front, or type its name). When that app comes to
+the front on the PC, the phone opens the layout (not while you're editing a layout or in
+Settings). Turn it off in **Settings → General**. This
+needs KDE Plasma (the server loads a tiny KWin script) or Windows.
+
+**Game rumble:** when a game vibrates the virtual controller, the phone vibrates with it
+(strong and weak motors mixed). Turn it off in **Settings → General → Rumble from
+games**. A layout only plugs a controller into the PC
 if it uses controller sticks, buttons or the controller D-pad.
 
 Each connected phone is its own controller, so two phones make two players. The PC
@@ -153,10 +182,12 @@ recognize it with no setup), on Windows through the
 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, which you need to
 install once.
 
-**Typing on Linux** assumes the PC's active layout is US. Characters that aren't on a
-US keyboard (é, Cyrillic) are skipped for now. Switch the PC to the US layout while
-typing from the phone. Windows has no such limit: it types with the layout of the
-window you're typing into.
+**Typing on Linux** uses your keyboard layouts on KDE Plasma. Text is typed with the
+active layout where it can. A character only another configured layout has (Cyrillic
+while English is active, say) briefly switches to that layout and back, so you can type
+in any of your layouts without switching on the PC. Other desktops assume the US layout
+and skip characters that aren't on it. Windows types with the layout of the window you're
+typing into.
 
 ## The server
 
@@ -231,6 +262,10 @@ sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 
 uinput works below the display server, so X11 and Wayland behave the same.
 
+Building the server needs libxkbcommon (for typing with your keyboard layouts). Every
+desktop has it installed; on a bare system install `libxkbcommon` (Arch, Fedora:
+`libxkbcommon-devel`) or `libxkbcommon-dev` (Debian, Ubuntu).
+
 If a firewall is running, open port 47800 for both TCP and UDP.
 
 ## Windows setup
@@ -262,6 +297,7 @@ installers, UAC prompts). To control those, run the server as administrator.
 3. ~~Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)~~ ← done
 4. ~~Custom button layouts and profiles in the app~~ ← done
 5. ~~QR pairing, auto-discovery, encryption, tray icon, start at login~~ ← done
-6. Polish: ~~analog triggers, per-control vibration, keybinds, tabbed control settings~~ ← done;
-   still open: gyro aiming, game rumble on the phone, per-app profiles, latency tuning,
-   any keyboard layout on Linux
+6. Polish: ~~analog triggers, per-control vibration, keybinds and named actions, tabbed
+   control settings, undo/redo, gyro aiming, game rumble on the phone, per-app layouts,
+   vertical layouts, any keyboard layout on Linux (KDE)~~ ← done; still open: latency
+   tuning

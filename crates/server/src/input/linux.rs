@@ -106,6 +106,8 @@ pub struct Uinput {
     /// understand classic `REL_WHEEL` get a notch each time this passes ±120.
     wheel_rest: i32,
     hwheel_rest: i32,
+    /// Types with the desktop's layouts; looked up on first use (`None` inside: not KDE).
+    typer: Option<Option<super::xkb_typing::Typer>>,
 }
 
 fn open_uinput() -> Result<evdev::uinput::VirtualDeviceBuilder<'static>> {
@@ -165,6 +167,7 @@ impl Uinput {
             keyboard,
             wheel_rest: 0,
             hwheel_rest: 0,
+            typer: None,
         })
     }
 }
@@ -282,6 +285,23 @@ impl InputBackend for Uinput {
 
     fn text(&mut self, text: &str, held_keys: &HashSet<u16>) -> Result<()> {
         let keyboard = &mut self.keyboard;
+        if let Some(typer) = self
+            .typer
+            .get_or_insert_with(|| super::xkb_typing::Typer::new(HID_TO_EVDEV.iter().map(|(_, k)| k.code()).collect())) {
+            let shift = super::xkb_typing::shift_in(held_keys);
+            match typer.type_text(text, shift, &mut |code, pressed| {
+                keyboard.emit(&[*KeyEvent::new(KeyCode(code), pressed as i32)])?;
+                Ok(())
+            }) {
+                Ok(skipped) => {
+                    if !skipped.is_empty() {
+                        log::warn!("can't type {skipped:?}: none of the desktop's keyboard layouts has it");
+                    }
+                    return Ok(());
+                }
+                Err(e) => log::warn!("{e:#}; typing with the US layout instead"),
+            }
+        }
         let skipped = type_with_us_layout(text, held_keys, |usage, pressed| {
             if let Some(code) = evdev_key(usage) {
                 keyboard.emit(&[*KeyEvent::new(code, pressed as i32)])?;
@@ -289,7 +309,7 @@ impl InputBackend for Uinput {
             Ok(())
         })?;
         if !skipped.is_empty() {
-            log::warn!("can't type {skipped:?}: Linux typing only knows the US layout so far");
+            log::warn!("can't type {skipped:?} with the US layout");
         }
         Ok(())
     }

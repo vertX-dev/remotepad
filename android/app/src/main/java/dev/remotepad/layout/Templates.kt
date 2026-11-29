@@ -4,7 +4,10 @@ import dev.remotepad.protocol.Keys
 import dev.remotepad.protocol.MouseButton
 import dev.remotepad.protocol.Pad
 
-/** Starting points for new layouts. Coordinates assume a ~2.15:1 landscape area. */
+/**
+ * Starting points for new layouts. Sideways layouts assume a ~2.15:1 area,
+ * upright ones a ~1:2.15 area.
+ */
 object Templates {
     private const val ASPECT = 2.15f
 
@@ -13,12 +16,44 @@ object Templates {
         "Xbox controller" to ::xbox,
         "Shooter (WASD + mouse)" to ::shooter,
         "Media & slides" to ::media,
+        "Blank (vertical)" to ::blankVertical,
+        "Vertical remote" to ::verticalRemote,
     )
 
     /** What a fresh install starts with. */
     fun defaults(): List<Layout> = listOf(shooter(), xbox(), media())
 
     fun blank() = Layout(name = "New layout")
+
+    fun blankVertical() = Layout(name = "New vertical layout", portrait = true)
+
+    /** Upright: touchpad on top, arrows and common keys below, like a TV remote. */
+    fun verticalRemote(): Layout {
+        val dpad = 0.56f // of the width
+        return Layout(
+            name = "Vertical remote",
+            portrait = true,
+            controls = listOf(
+                Control(type = ControlType.Touchpad, x = 0.03f, y = 0.02f, w = 0.94f, h = 0.38f, label = "Mouse"),
+                button("Left click", mouse(MouseButton.Left), 0.03f, 0.41f, 0.46f, 0.07f),
+                button("Right click", mouse(MouseButton.Right), 0.51f, 0.41f, 0.46f, 0.07f),
+                Control(
+                    type = ControlType.DPad, dpad = DPadMode.Arrows,
+                    x = 0.5f - dpad / 2, y = 0.50f, w = dpad, h = dpad / ASPECT,
+                ),
+                button("Esc", keys(Keys.ESC), 0.02f, 0.51f, 0.19f, 0.08f, name = "Back"),
+                button("Tab", keys(Keys.TAB), 0.02f, 0.61f, 0.19f, 0.08f),
+                button("Enter", keys(Keys.ENTER), 0.79f, 0.51f, 0.19f, 0.08f, name = "Select"),
+                button("Space", keys(Keys.SPACE), 0.79f, 0.61f, 0.19f, 0.08f, name = "Play / Pause"),
+                button("Mute", keys(0x7F), 0.03f, 0.77f, 0.22f, 0.09f),
+                button("Vol −", keys(0x81), 0.27f, 0.77f, 0.22f, 0.09f),
+                button("Vol +", keys(0x80), 0.51f, 0.77f, 0.22f, 0.09f),
+                button("⌨", ButtonAction.OpenKeyboard, 0.75f, 0.77f, 0.22f, 0.09f),
+                button("Alt+Tab", keys(Keys.LEFT_ALT, Keys.TAB), 0.03f, 0.88f, 0.46f, 0.09f),
+                button("Win", keys(Keys.LEFT_SUPER), 0.51f, 0.88f, 0.46f, 0.09f),
+            ),
+        )
+    }
 
     private fun button(
         label: String,
@@ -27,7 +62,7 @@ object Templates {
         round: Boolean = false,
         toggle: Boolean = false,
         name: String = "",
-    ) = Control(type = ControlType.Button, x = x, y = y, w = w, h = h, label = label, action = action, round = round, toggle = toggle, name = name)
+    ) = Control(type = ControlType.Button, x = x, y = y, w = w, h = h, label = label, action = action, round = round, toggle = toggle, name = name, vibration = Vibration.Off)
 
     /** A round button of diameter [size] (fraction of height) centered at ([cx], [cy]). */
     private fun roundButton(label: String, action: ButtonAction, cx: Float, cy: Float, size: Float): Control {
