@@ -1,6 +1,5 @@
 package dev.remotepad.ui.layout
 
-import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,7 +31,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.remotepad.keyboard.KeyCaptureView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.remotepad.AppViewModel
@@ -52,8 +50,6 @@ val BAR_BUTTON_PADDING = PaddingValues(horizontal = 10.dp)
 fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.Connected) {
     LandscapeFullscreen()
     BackHandler { vm.screen = Screen.Layouts }
-    val view = LocalView.current
-    val haptic: () -> Unit = { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
 
     // Only layouts with controller parts plug a controller into the PC.
     if (layout.usesGamepad()) {
@@ -115,7 +111,7 @@ fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.
                 }
                 for (c in layout.controls) {
                     key(c.id) {
-                        AtControl(c) { ControlBody(c, vm.controlSink, vm.settings, haptic) }
+                        AtControl(c) { ControlBody(c, vm.controlSink, vm.settings, vm.haptics::play) }
                     }
                 }
             }

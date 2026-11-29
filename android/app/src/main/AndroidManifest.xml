@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Wi-Fi low-latency lock while connected. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Per-control vibration in layouts. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="false"

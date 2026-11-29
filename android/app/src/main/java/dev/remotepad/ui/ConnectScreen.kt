@@ -105,7 +105,10 @@ fun ConnectScreen(vm: AppViewModel, state: ConnectionState) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("RemotePad", style = MaterialTheme.typography.headlineMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("RemotePad", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                TextButton({ vm.settingsOpen = true }) { Text("Settings") }
+            }
 
             if (!vm.localNetworkAllowed) {
                 Card {
@@ -175,20 +178,6 @@ fun ConnectScreen(vm: AppViewModel, state: ConnectionState) {
             }
             (vm.message ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Connect automatically")
-                    Text(
-                        "When the last-used PC is found on the network",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = vm.autoConnect, onCheckedChange = vm::changeAutoConnect)
-            }
-
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            TouchpadSettingsEditor(vm.settings, vm::updateSettings)
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -303,39 +292,4 @@ private fun CodeDialog(initialHost: String, onDismiss: () -> Unit, onPair: (Stri
         confirmButton = { TextButton({ onPair(host, code) }, enabled = valid) { Text("Pair") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
-}
-
-@Composable
-private fun TouchpadSettingsEditor(s: TouchpadSettings, onChange: (TouchpadSettings) -> Unit) {
-    Text("Touchpad", style = MaterialTheme.typography.titleMedium)
-    SliderRow("Pointer speed", s.sensitivity, 0.3f..3f) { onChange(s.copy(sensitivity = it)) }
-    SliderRow("Acceleration", s.acceleration, 0f..2f) { onChange(s.copy(acceleration = it)) }
-    SliderRow("Scroll speed", s.scrollSpeed, 0.3f..3f) { onChange(s.copy(scrollSpeed = it)) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Natural scrolling")
-            Text(
-                "Content follows your fingers",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = s.naturalScroll, onCheckedChange = { onChange(s.copy(naturalScroll = it)) })
-    }
-}
-
-@Composable
-private fun SliderRow(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onChange: (Float) -> Unit,
-) {
-    Column {
-        Row {
-            Text(label, Modifier.weight(1f))
-            Text("%.1f×".format(value), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Slider(value = value, onValueChange = onChange, valueRange = range)
-    }
 }

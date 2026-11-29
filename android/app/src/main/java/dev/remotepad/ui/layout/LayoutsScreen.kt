@@ -60,6 +60,7 @@ fun LayoutsScreen(vm: AppViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton({ vm.screen = Screen.Touchpad }) { Text("← Touchpad") }
             Spacer(Modifier.weight(1f))
+            TextButton({ vm.settingsOpen = true }) { Text("Settings") }
             TextButton({
                 val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                 message = try {

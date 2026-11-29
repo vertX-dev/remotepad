@@ -80,6 +80,8 @@ fun Stick(
     floating: Boolean = true,
     locks: List<LockPoint> = emptyList(),
     decoration: (DrawScope.(center: Offset, radius: Float) -> Unit)? = null,
+    onTouch: () -> Unit = {},
+    onSnap: () -> Unit = {},
 ) {
     val thumbTravel = 56.dp
     var center by remember { mutableStateOf<Offset?>(null) }
@@ -89,6 +91,8 @@ fun Stick(
     val move by rememberUpdatedState(onMove)
     val currentLocks by rememberUpdatedState(locks)
     val isFloating by rememberUpdatedState(floating)
+    val touched by rememberUpdatedState(onTouch)
+    val snappedTo by rememberUpdatedState(onSnap)
     val colors = MaterialTheme.colorScheme
     val base = colors.onSurface.copy(alpha = 0.10f)
     val ring = colors.onSurface.copy(alpha = 0.25f)
@@ -109,6 +113,7 @@ fun Stick(
                     down.consume()
                     val r = travelPx(size.width.toFloat(), size.height.toFloat())
                     locked = null // touching a locked stick unlocks it
+                    touched()
                     val c = if (isFloating) {
                         // Keep the whole stick inside the area.
                         Offset(
@@ -126,6 +131,7 @@ fun Stick(
                         var x = d.x / r
                         var y = -d.y / r
                         val lock = findLock(x, y, currentLocks)
+                        if (lock != null && lock != snapped) snappedTo()
                         snapped = lock
                         if (lock != null) {
                             val (lx, ly) = lock.position()

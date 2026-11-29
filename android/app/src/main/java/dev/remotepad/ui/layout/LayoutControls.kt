@@ -23,6 +23,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -47,7 +50,12 @@ import dev.remotepad.layout.ControlType
 import dev.remotepad.layout.DPadMode
 import dev.remotepad.layout.HeldKeys
 import dev.remotepad.layout.MouseStick
+import dev.remotepad.layout.PullDirection
 import dev.remotepad.layout.StickMode
+import dev.remotepad.layout.Vibration
+import dev.remotepad.layout.dpadDirKeys
+import dev.remotepad.layout.triggerValue
+import dev.remotepad.layout.fraction
 import dev.remotepad.layout.ZoneTracker
 import dev.remotepad.layout.applyAction
 import dev.remotepad.layout.dirKeys
@@ -82,19 +90,20 @@ fun PlayControl(
     c: Control,
     sink: ControlSink,
     settings: TouchpadSettings,
-    haptic: () -> Unit,
+    vibrate: (Vibration) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (c.type) {
-        ControlType.Button -> PlayButton(c, sink, haptic, modifier)
-        ControlType.Stick -> PlayStick(c, sink, modifier)
-        ControlType.DPad -> PlayDPad(c, sink, haptic, modifier)
+        ControlType.Button -> PlayButton(c, sink, vibrate, modifier)
+        ControlType.Stick -> PlayStick(c, sink, vibrate, modifier)
+        ControlType.DPad -> PlayDPad(c, sink, vibrate, modifier)
+        ControlType.Trigger -> PlayTrigger(c, sink, vibrate, modifier)
         ControlType.Touchpad -> Touchpad(
             settings = settings,
             onMove = sink::mouseMove,
             onScroll = sink::scroll,
             onClick = { b: MouseButton ->
-                haptic()
+                vibrate(c.vibration)
                 sink.mouseButton(b, true)
                 sink.mouseButton(b, false)
             },
@@ -125,7 +134,7 @@ fun ButtonFace(label: String, round: Boolean, active: Boolean, modifier: Modifie
 }
 
 @Composable
-private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifier: Modifier) {
+private fun PlayButton(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
     var pressed by remember { mutableStateOf(false) }
     // Toggle buttons stay on between taps.
     var latched by remember { mutableStateOf(false) }
@@ -144,7 +153,7 @@ private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifi
                 down.consume()
                 val action = control.action
                 if (action == ButtonAction.OpenKeyboard) {
-                    haptic()
+                    vibrate(control.vibration)
                     keyboard.toggle()
                     pressed = true
                     try {
@@ -156,7 +165,7 @@ private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifi
                 }
                 val isToggle = control.toggle && action !is ButtonAction.Text
                 pressed = true
-                haptic()
+                vibrate(control.vibration)
                 if (isToggle) {
                     latched = !latched
                     applyAction(action, latched, sink)
@@ -168,6 +177,7 @@ private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifi
                 } finally {
                     pressed = false
                     if (!isToggle) applyAction(action, false, sink)
+                    if (control.vibrateOnRelease) vibrate(control.vibration)
                 }
             }
         },
@@ -175,7 +185,7 @@ private fun PlayButton(c: Control, sink: ControlSink, haptic: () -> Unit, modifi
 }
 
 @Composable
-private fun PlayStick(c: Control, sink: ControlSink, modifier: Modifier) {
+private fun PlayStick(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
     val held = remember { HeldKeys(sink) }
     val eightWay = remember { EightWay() }
     val zoneTracker = remember { ZoneTracker() }
@@ -219,13 +229,18 @@ private fun PlayStick(c: Control, sink: ControlSink, modifier: Modifier) {
                 StickMode.LeftStick -> sink.padStick(true, x, y)
                 StickMode.RightStick -> sink.padStick(false, x, y)
                 StickMode.Mouse -> deflection = Offset(x, y)
-                StickMode.Wasd, StickMode.Arrows -> held.set(dpadKeys(eightWay.update(x, y), mode.dirKeys()!!))
-                StickMode.Custom -> held.set(zoneTracker.update(x, y, control.zones))
+                StickMode.Wasd, StickMode.Arrows ->
+                    if (held.set(dpadKeys(eightWay.update(x, y), mode.dirKeys()!!))) vibrate(control.vibration)
+                StickMode.Custom ->
+                    if (held.set(zoneTracker.update(x, y, control.zones))) vibrate(control.vibration)
             }
         },
         modifier,
         floating = c.floating,
         locks = c.locks,
+        // Key sticks vibrate when a key goes down; the others when touched.
+        onTouch = { if (mode.dirKeys() == null && mode != StickMode.Custom) vibrate(control.vibration) },
+        onSnap = { vibrate(control.vibration) },
         decoration = if (mode == StickMode.Custom) {
             { center, radius -> drawZones(control.zones, center, radius, zoneFill, measurer, zoneLabel) }
         } else {
@@ -235,9 +250,10 @@ private fun PlayStick(c: Control, sink: ControlSink, modifier: Modifier) {
 }
 
 @Composable
-private fun PlayDPad(c: Control, sink: ControlSink, haptic: () -> Unit, modifier: Modifier) {
+private fun PlayDPad(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
     val held = remember { HeldKeys(sink) }
     val mode = c.dpad
+    val keys = c.dpadDirKeys()
     DisposableEffect(mode) {
         onDispose {
             held.releaseAll()
@@ -248,12 +264,91 @@ private fun PlayDPad(c: Control, sink: ControlSink, haptic: () -> Unit, modifier
         { bits ->
             when (mode) {
                 DPadMode.Gamepad -> sink.padDpad(bits)
-                else -> held.set(dpadKeys(bits, mode.dirKeys()!!))
+                else -> keys?.let { held.set(dpadKeys(bits, it)) }
             }
         },
-        haptic,
+        { vibrate(c.vibration) },
         modifier,
     )
+}
+
+/**
+ * Analog trigger: the further the finger is along the bar (in the pull
+ * direction), the harder LT/RT is pressed.
+ */
+@Composable
+private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
+    var value by remember { mutableFloatStateOf(0f) }
+    val control by rememberUpdatedState(c)
+    DisposableEffect(c.leftTrigger) {
+        val left = c.leftTrigger
+        onDispose { sink.padTriggerValue(left, 0f) }
+    }
+    TriggerBar(
+        c.displayLabel(),
+        value,
+        c.pull,
+        modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                vibrate(control.vibration)
+                var atFull = false
+                fun update(p: Offset) {
+                    val v = triggerValue(control.pull.fraction(p.x, p.y, size.width.toFloat(), size.height.toFloat()))
+                    value = v
+                    sink.padTriggerValue(control.leftTrigger, v)
+                    // A second tap of vibration when it bottoms out.
+                    if (v >= 1f && !atFull) vibrate(control.vibration)
+                    atFull = v >= 1f || (atFull && v > 0.9f)
+                }
+                update(down.position)
+                try {
+                    trackPointer(down.id) { update(it.position) }
+                } finally {
+                    value = 0f
+                    sink.padTriggerValue(control.leftTrigger, 0f)
+                }
+            }
+        },
+    )
+}
+
+/** The trigger's bar: fills from the start edge in the pull direction. */
+@Composable
+fun TriggerBar(label: String, value: Float, pull: PullDirection, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val fill = colors.primary
+    Box(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceContainerHighest),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val (w, h) = size.width to size.height
+            val (topLeft, sz) = when (pull) {
+                PullDirection.Down -> Offset.Zero to Size(w, h * value)
+                PullDirection.Up -> Offset(0f, h * (1 - value)) to Size(w, h * value)
+                PullDirection.Right -> Offset.Zero to Size(w * value, h)
+                PullDirection.Left -> Offset(w * (1 - value), 0f) to Size(w * value, h)
+            }
+            drawRect(fill, topLeft, sz)
+        }
+        val arrow = when (pull) {
+            PullDirection.Down -> "▼"
+            PullDirection.Up -> "▲"
+            PullDirection.Right -> "▶"
+            PullDirection.Left -> "◀"
+        }
+        Text(
+            if (value > 0f) "$label ${(value * 100).roundToInt()}%" else "$label $arrow",
+            color = if (value > 0.5f) colors.onPrimary else colors.onSurface,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(4.dp),
+        )
+    }
 }
 
 /** For the editor: draws controls without sending anything. */
@@ -265,12 +360,13 @@ object NoopSink : ControlSink {
     override fun text(text: String) {}
     override fun padButton(bit: Int, pressed: Boolean) {}
     override fun padTrigger(left: Boolean, pressed: Boolean) {}
+    override fun padTriggerValue(left: Boolean, value: Float) {}
     override fun padStick(left: Boolean, x: Float, y: Float) {}
     override fun padDpad(bits: Int) {}
 }
 
 /** Fills a control's box with its working (or, in the editor, inert) control. */
 @Composable
-fun ControlBody(c: Control, sink: ControlSink, settings: TouchpadSettings, haptic: () -> Unit) {
-    PlayControl(c, sink, settings, haptic, Modifier.fillMaxSize())
+fun ControlBody(c: Control, sink: ControlSink, settings: TouchpadSettings, vibrate: (Vibration) -> Unit) {
+    PlayControl(c, sink, settings, vibrate, Modifier.fillMaxSize())
 }

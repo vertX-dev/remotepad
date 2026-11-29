@@ -46,10 +46,11 @@ object Templates {
         return Layout(
             name = "Xbox controller",
             controls = listOf(
-                button("LT", ButtonAction.Trigger(left = true), 0.02f, 0.03f, 0.12f, 0.12f),
+                // Analog: slide outward to press harder.
+                Control(type = ControlType.Trigger, leftTrigger = true, pull = PullDirection.Left, x = 0.02f, y = 0.03f, w = 0.12f, h = 0.12f),
                 button("LB", pad(Pad.LB), 0.15f, 0.03f, 0.12f, 0.12f),
                 button("RB", pad(Pad.RB), 0.73f, 0.03f, 0.12f, 0.12f),
-                button("RT", ButtonAction.Trigger(left = false), 0.86f, 0.03f, 0.12f, 0.12f),
+                Control(type = ControlType.Trigger, leftTrigger = false, pull = PullDirection.Right, x = 0.86f, y = 0.03f, w = 0.12f, h = 0.12f),
                 button("Back", pad(Pad.BACK), 0.40f, 0.03f, 0.07f, 0.11f),
                 roundButton("⊙", pad(Pad.GUIDE), 0.5f, 0.085f, 0.11f),
                 button("Start", pad(Pad.START), 0.53f, 0.03f, 0.07f, 0.11f),

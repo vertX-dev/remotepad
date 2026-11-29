@@ -16,7 +16,15 @@ data class Layout(
 )
 
 @Serializable
-enum class ControlType { Button, Stick, DPad, Touchpad }
+enum class ControlType { Button, Stick, DPad, Touchpad, Trigger }
+
+/** How strongly a control vibrates the phone when used. */
+@Serializable
+enum class Vibration { Off, Light, Medium, Strong }
+
+/** Trigger: the direction your finger moves to press harder. */
+@Serializable
+enum class PullDirection { Down, Up, Right, Left }
 
 /** What a stick does. [Custom] uses the control's [Control.zones]. */
 @Serializable
@@ -48,9 +56,9 @@ data class LockPoint(
     val radius: Float = 0.2f,
 )
 
-/** What a D-pad does. */
+/** What a D-pad does. [Custom] uses [Control.dpadKeys]. */
 @Serializable
-enum class DPadMode { Gamepad, Arrows, Wasd }
+enum class DPadMode { Gamepad, Arrows, Wasd, Custom }
 
 @Serializable
 data class Control(
@@ -77,6 +85,15 @@ data class Control(
     val locks: List<LockPoint> = emptyList(),
     /** Stick: the center goes where the thumb lands (else it's fixed in the middle). */
     val floating: Boolean = true,
+    /** D-pad in Custom mode: keys for up, down, left, right. */
+    val dpadKeys: List<Int> = emptyList(),
+    /** Trigger: LT (true) or RT. */
+    val leftTrigger: Boolean = true,
+    /** Trigger: which way the finger moves to press harder. */
+    val pull: PullDirection = PullDirection.Down,
+    val vibration: Vibration = Vibration.Light,
+    /** Buttons: vibrate when released too. */
+    val vibrateOnRelease: Boolean = false,
 )
 
 @Serializable

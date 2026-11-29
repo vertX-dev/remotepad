@@ -100,4 +100,8 @@ object StickPresets {
     )
 
     fun wasd(): List<StickZone> = all.first().second()
+
+    /** Four overlapping zones (diagonals press two keys), like the WASD preset. */
+    fun fourWay(keys: DirKeys): List<StickZone> =
+        ring(135f, listOf(keys.up), listOf(keys.right), listOf(keys.down), listOf(keys.left))
 }

@@ -14,6 +14,8 @@ import dev.remotepad.gamepad.GamepadController
 import dev.remotepad.layout.ControlSink
 import dev.remotepad.layout.Layout
 import dev.remotepad.layout.LayoutStore
+import dev.remotepad.layout.remapKey
+import dev.remotepad.ui.Haptics
 import dev.remotepad.protocol.MouseButton
 import dev.remotepad.protocol.Pad
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +104,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         override fun text(text: String) = client.text(text)
         override fun padButton(bit: Int, pressed: Boolean) = gamepad.setButton(bit, pressed)
         override fun padTrigger(left: Boolean, pressed: Boolean) = gamepad.setTrigger(left, pressed)
+        override fun padTriggerValue(left: Boolean, value: Float) = gamepad.setTriggerValue(left, value)
         override fun padStick(left: Boolean, x: Float, y: Float) = gamepad.setStick(left, x, y)
         override fun padDpad(bits: Int) = gamepad.setButtons(Pad.DPAD_ALL, bits)
     }
@@ -115,6 +118,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var settings by mutableStateOf(loadSettings())
         private set
+
+    /** Settings screen shown over everything (works connected or not). */
+    var settingsOpen by mutableStateOf(false)
+
+    val haptics = Haptics(app).apply { enabled = prefs.getBoolean("vibration", true) }
+    var vibrationEnabled by mutableStateOf(haptics.enabled)
+        private set
+
+    fun changeVibration(on: Boolean) {
+        vibrationEnabled = on
+        haptics.enabled = on
+        prefs.edit { putBoolean("vibration", on) }
+    }
+
+    /** Replaces key [from] with [to] in the layouts with ids in [layoutIds]. */
+    fun remapKey(from: Int, to: Int, layoutIds: Set<String>) {
+        layouts = layouts.map { if (it.id in layoutIds) it.remapKey(from, to) else it }
+        persistLayouts()
+    }
 
     // --- Paired PCs, discovery, connecting ---------------------------------
     private val serverStore = ServerStore(File(app.filesDir, "servers.json"))

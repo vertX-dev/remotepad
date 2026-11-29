@@ -25,6 +25,7 @@ class LayoutTest {
         override fun text(text: String) { events += "text $text" }
         override fun padButton(bit: Int, pressed: Boolean) { events += "pad $bit $pressed" }
         override fun padTrigger(left: Boolean, pressed: Boolean) { events += "trigger $left $pressed" }
+        override fun padTriggerValue(left: Boolean, value: Float) { events += "trigger $left $value" }
         override fun padStick(left: Boolean, x: Float, y: Float) { events += "stick $left $x $y" }
         override fun padDpad(bits: Int) { events += "dpad $bits" }
     }

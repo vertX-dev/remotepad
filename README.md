@@ -72,8 +72,13 @@ when they're on the network; PCs that answer but aren't paired yet are listed wi
 - the Left / Middle / Right buttons stay pressed while held. To drag, hold Left with
   your thumb and move with another finger.
 
-Pointer speed, acceleration, scroll speed and natural scrolling are on the connect
-screen.
+**Settings** (on the first screen and in Layouts) has three tabs:
+- **Touchpad:** pointer speed, acceleration, scroll speed, natural scrolling.
+- **Keybinds:** every keyboard key your layouts press, with where it's used. **Change**
+  replaces a key in all layouts, or only the ones you tick. It works inside combos (C → V
+  turns Ctrl+C into Ctrl+V), in custom stick zones and D-pads. A WASD or arrow-key stick
+  or D-pad becomes its custom-keys equivalent, so it keeps working the same.
+- **General:** connect automatically, and a master switch for vibration.
 
 Tap **Keyboard** for the phone keyboard plus a panel of keys it doesn't have:
 
@@ -100,14 +105,18 @@ Tap **Gamepad** for a landscape, full-screen Xbox controller:
 
 Tap **Layouts** to build your own screens. Three ready-made ones are included:
 **Shooter** (WASD stick, mouse-look area, Fire/Aim/Jump, number keys, ⌨ for chat), **Xbox
-controller** and **Media & slides**. **+ New** starts from any of them or from a blank
+controller** (with analog triggers) and **Media & slides**. **+ New** starts from any of them or from a blank
 screen.
 
 In the **editor** (landscape):
-- **+ Add** places a button, stick, D-pad or touchpad area.
+- **+ Add** places a button, stick, D-pad, touchpad area or analog trigger.
 - Drag a control to move it, and drag the round handle to resize it. Everything snaps
   to an 8 dp grid.
-- Tap a selected control again (or use **Settings**) to choose what it does:
+- Tap a selected control again (or use **Settings**) to open its settings. Categories
+  run down the left (Action, Mode, Zones, Lock points, Feel, Look...). Lists such as a
+  stick's zones or lock points get their own side list, so you switch between them
+  instead of scrolling. The key picker has a tab per key group. What each control can
+  do:
   - **Button:** a key or combination such as Ctrl+Shift+T, a mouse button, a
     controller button or trigger, text to type, or **Phone keyboard**, which shows the
     phone keyboard over the layout so you can type to the PC. It can be *hold* or
@@ -122,7 +131,15 @@ In the **editor** (landscape):
     - **Lock points** work with any stick. Dragging near one snaps the knob to it, and
       letting go there keeps the stick locked (keys or stick held) until you touch it
       again, for example to auto-run.
-  - **D-pad:** controller D-pad, arrow keys or WASD.
+  - **D-pad:** controller D-pad, arrow keys, WASD, or **custom keys** (pick each of
+    the four).
+  - **Analog trigger:** a bar for LT or RT. The further your finger is along it in the
+    pull direction (down, up, left or right), the harder the trigger presses, from 0 to
+    100%. There's a small dead zone at the start and a full press near the end.
+  - **Feel (every control):** vibration Off, Light, Medium or Strong, with a "Try it"
+    button. Buttons vibrate on press (optionally on release too), D-pads on direction
+    change, key sticks when a key goes down, triggers on touch and on reaching a full
+    press, and touchpad areas on taps.
   - **Touchpad area:** a mouse touchpad, for example for mouse-look.
 - **Done** (or Back) saves. **Discard** throws the changes away.
 
@@ -245,4 +262,6 @@ installers, UAC prompts). To control those, run the server as administrator.
 3. ~~Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)~~ ← done
 4. ~~Custom button layouts and profiles in the app~~ ← done
 5. ~~QR pairing, auto-discovery, encryption, tray icon, start at login~~ ← done
-6. Polish: latency tuning, haptics, gyro aiming, per-game profiles
+6. Polish: ~~analog triggers, per-control vibration, keybinds, tabbed control settings~~ ← done;
+   still open: gyro aiming, game rumble on the phone, per-app profiles, latency tuning,
+   any keyboard layout on Linux

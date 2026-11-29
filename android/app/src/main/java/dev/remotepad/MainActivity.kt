@@ -15,6 +15,7 @@ import dev.remotepad.net.ConnectionState
 import dev.remotepad.ui.ConnectScreen
 import dev.remotepad.ui.GamepadScreen
 import dev.remotepad.ui.RemotePadTheme
+import dev.remotepad.ui.SettingsScreen
 import dev.remotepad.ui.TouchpadScreen
 import dev.remotepad.ui.layout.LayoutEditorScreen
 import dev.remotepad.ui.layout.LayoutPlayerScreen
@@ -29,6 +30,10 @@ class MainActivity : ComponentActivity() {
                 val vm: AppViewModel = viewModel()
                 val state by vm.state.collectAsStateWithLifecycle()
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    if (vm.settingsOpen) {
+                        SettingsScreen(vm)
+                        return@Surface
+                    }
                     when (val s = state) {
                         is ConnectionState.Connected -> when (vm.screen) {
                             Screen.Touchpad -> TouchpadScreen(vm, s)

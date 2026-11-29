@@ -36,8 +36,11 @@ class GamepadController(private val send: (GamepadState, reliable: Boolean) -> U
         _state.update { if (left) it.copy(lx = ix, ly = iy) else it.copy(rx = ix, ry = iy) }
     }
 
-    fun setTrigger(left: Boolean, pressed: Boolean) {
-        val v = if (pressed) 255 else 0
+    fun setTrigger(left: Boolean, pressed: Boolean) = setTriggerValue(left, if (pressed) 1f else 0f)
+
+    /** Analog trigger, [value] 0..1. */
+    fun setTriggerValue(left: Boolean, value: Float) {
+        val v = (value.coerceIn(0f, 1f) * 255f).roundToInt()
         _state.update { if (left) it.copy(lt = v) else it.copy(rt = v) }
     }
 

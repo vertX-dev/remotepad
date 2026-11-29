@@ -15,6 +15,8 @@ interface ControlSink {
     fun text(text: String)
     fun padButton(bit: Int, pressed: Boolean)
     fun padTrigger(left: Boolean, pressed: Boolean)
+    /** Analog trigger, 0..1. */
+    fun padTriggerValue(left: Boolean, value: Float)
     fun padStick(left: Boolean, x: Float, y: Float)
     /** Sets all four D-pad bits at once. */
     fun padDpad(bits: Int)
@@ -50,10 +52,37 @@ fun StickMode.dirKeys(): DirKeys? = when (this) {
     else -> null
 }
 
-fun DPadMode.dirKeys(): DirKeys? = when (this) {
+/** The keys a D-pad presses, or null when it's the controller's D-pad. */
+fun Control.dpadDirKeys(): DirKeys? = when (dpad) {
     DPadMode.Wasd -> DirKeys.WASD
     DPadMode.Arrows -> DirKeys.ARROWS
+    DPadMode.Custom -> dpadKeys.takeIf { it.size == 4 }?.let { DirKeys(it[0], it[1], it[2], it[3]) }
     DPadMode.Gamepad -> null
+}
+
+/**
+ * Analog trigger: how far along the bar the finger is (0..1) → how hard
+ * it's pressed. The first [DEAD]% counts as released and the last
+ * [FULL]% as fully pressed, so both ends are easy to hit.
+ */
+fun triggerValue(fraction: Float): Float {
+    val f = fraction.coerceIn(0f, 1f)
+    return when {
+        f <= TRIGGER_DEAD -> 0f
+        f >= TRIGGER_FULL -> 1f
+        else -> (f - TRIGGER_DEAD) / (TRIGGER_FULL - TRIGGER_DEAD)
+    }
+}
+
+const val TRIGGER_DEAD = 0.06f
+const val TRIGGER_FULL = 0.94f
+
+/** Where a touch at ([x], [y]) is along a trigger of size [w] x [h], as 0..1. */
+fun PullDirection.fraction(x: Float, y: Float, w: Float, h: Float): Float = when (this) {
+    PullDirection.Down -> y / h
+    PullDirection.Up -> 1f - y / h
+    PullDirection.Right -> x / w
+    PullDirection.Left -> 1f - x / w
 }
 
 /** Keys held for D-pad bits (sticks turn their push into bits with [dev.remotepad.gamepad.EightWay]). */
@@ -68,13 +97,18 @@ fun dpadKeys(bits: Int, keys: DirKeys): Set<Int> = buildSet {
 class HeldKeys(private val sink: ControlSink) {
     private var held: Set<Int> = emptySet()
 
-    fun set(keys: Set<Int>) {
+    /** Returns true if a key was newly pressed (worth a vibration). */
+    fun set(keys: Set<Int>): Boolean {
+        val pressed = keys - held
         (held - keys).forEach { sink.key(it, false) }
-        (keys - held).forEach { sink.key(it, true) }
+        pressed.forEach { sink.key(it, true) }
         held = keys
+        return pressed.isNotEmpty()
     }
 
-    fun releaseAll() = set(emptySet())
+    fun releaseAll() {
+        set(emptySet())
+    }
 }
 
 /**
@@ -108,6 +142,7 @@ fun Layout.usesGamepad(): Boolean = controls.any { c ->
         ControlType.Stick -> c.stick == StickMode.LeftStick || c.stick == StickMode.RightStick
         ControlType.DPad -> c.dpad == DPadMode.Gamepad
         ControlType.Button -> c.action is ButtonAction.Pad || c.action is ButtonAction.Trigger
+        ControlType.Trigger -> true
         ControlType.Touchpad -> false
     }
 }
@@ -137,6 +172,7 @@ fun Control.displayLabel(): String = label.ifBlank {
         }
         ControlType.DPad -> ""
         ControlType.Touchpad -> "Touchpad"
+        ControlType.Trigger -> if (leftTrigger) "LT" else "RT"
     }
 }
 
