@@ -1,22 +1,47 @@
-//! Linux backend: a virtual mouse and keyboard created through `/dev/uinput`.
+//! Linux backend: a virtual mouse, keyboard and Xbox 360 controllers created
+//! through `/dev/uinput`.
 //!
 //! uinput works below the display server, so this works the same on X11 and
 //! Wayland, and in games that read raw input.
 
-use super::{InputBackend, type_with_us_layout};
+use super::{InputBackend, VirtualPad, type_with_us_layout};
 use anyhow::{Context, Result};
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, BusType, InputEvent, InputId, KeyCode, KeyEvent, RelativeAxisCode,
-    RelativeAxisEvent,
+    AbsInfo, AbsoluteAxisCode, AbsoluteAxisEvent, AttributeSet, BusType, InputEvent, InputId,
+    KeyCode, KeyEvent, RelativeAxisCode, RelativeAxisEvent, UinputAbsSetup,
 };
-use remotepad_protocol::{MouseButton, SCROLL_UNITS_PER_NOTCH};
+use remotepad_protocol::{GamepadState, MouseButton, SCROLL_UNITS_PER_NOTCH, pad};
 use std::collections::HashSet;
 use std::io::ErrorKind;
 
 const MOUSE_NAME: &str = "RemotePad Mouse";
 const KEYBOARD_NAME: &str = "RemotePad Keyboard";
 const NOTCH: i32 = SCROLL_UNITS_PER_NOTCH as i32;
+
+// The controller copies how the kernel's xpad driver presents a wired Xbox
+// 360 pad (name, USB IDs, codes, ranges), because games, Steam and SDL's
+// controller database recognise exactly that.
+const PAD_NAME: &str = "Microsoft X-Box 360 pad";
+const PAD_VENDOR: u16 = 0x045e;
+const PAD_PRODUCT: u16 = 0x028e;
+const PAD_VERSION: u16 = 0x0110;
+
+const PAD_BUTTONS: [(u16, KeyCode); 11] = [
+    (pad::A, KeyCode::BTN_SOUTH),
+    (pad::B, KeyCode::BTN_EAST),
+    // xpad reports X as BTN_X and Y as BTN_Y, whose codes are BTN_NORTH and
+    // BTN_WEST. Controller databases expect that, so keep it.
+    (pad::X, KeyCode::BTN_NORTH),
+    (pad::Y, KeyCode::BTN_WEST),
+    (pad::LB, KeyCode::BTN_TL),
+    (pad::RB, KeyCode::BTN_TR),
+    (pad::BACK, KeyCode::BTN_SELECT),
+    (pad::START, KeyCode::BTN_START),
+    (pad::GUIDE, KeyCode::BTN_MODE),
+    (pad::LEFT_STICK, KeyCode::BTN_THUMBL),
+    (pad::RIGHT_STICK, KeyCode::BTN_THUMBR),
+];
 
 /// HID usage (protocol) → Linux key code. Same mapping as the kernel's HID driver.
 const HID_TO_EVDEV: &[(u16, KeyCode)] = &[
@@ -213,6 +238,31 @@ impl InputBackend for Uinput {
         Ok(())
     }
 
+    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>> {
+        let buttons: AttributeSet<KeyCode> = PAD_BUTTONS.iter().map(|(_, k)| *k).collect();
+        let axis = |code, min, max, fuzz, flat| {
+            UinputAbsSetup::new(code, AbsInfo::new(0, min, max, fuzz, flat, 0))
+        };
+        let dev = open_uinput()?
+            .name(PAD_NAME)
+            .input_id(InputId::new(BusType::BUS_USB, PAD_VENDOR, PAD_PRODUCT, PAD_VERSION))
+            .with_keys(&buttons)?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X, -32768, 32767, 16, 128))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_Y, -32768, 32767, 16, 128))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_RX, -32768, 32767, 16, 128))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_RY, -32768, 32767, 16, 128))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_Z, 0, 255, 0, 0))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_RZ, 0, 255, 0, 0))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_HAT0X, -1, 1, 0, 0))?
+            .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_HAT0Y, -1, 1, 0, 0))?
+            .build()
+            .context("couldn't create the virtual controller")?;
+        Ok(Box::new(UinputPad {
+            dev,
+            last: GamepadState::NEUTRAL,
+        }))
+    }
+
     fn text(&mut self, text: &str, held_keys: &HashSet<u16>) -> Result<()> {
         let keyboard = &mut self.keyboard;
         let skipped = type_with_us_layout(text, held_keys, |usage, pressed| {
@@ -228,10 +278,69 @@ impl InputBackend for Uinput {
     }
 }
 
+struct UinputPad {
+    dev: VirtualDevice,
+    last: GamepadState,
+}
+
+/// Axis values as Linux reports them: sticks have +y = down (the protocol
+/// uses +y = up), and the D-pad is a hat with -1/0/+1 per axis.
+fn pad_axes(s: &GamepadState) -> [(AbsoluteAxisCode, i32); 8] {
+    let hat = |neg, pos| s.pressed(pos) as i32 - s.pressed(neg) as i32;
+    [
+        (AbsoluteAxisCode::ABS_X, s.lx.into()),
+        (AbsoluteAxisCode::ABS_Y, s.ly.saturating_neg().into()),
+        (AbsoluteAxisCode::ABS_RX, s.rx.into()),
+        (AbsoluteAxisCode::ABS_RY, s.ry.saturating_neg().into()),
+        (AbsoluteAxisCode::ABS_Z, s.lt.into()),
+        (AbsoluteAxisCode::ABS_RZ, s.rt.into()),
+        (AbsoluteAxisCode::ABS_HAT0X, hat(pad::DPAD_LEFT, pad::DPAD_RIGHT)),
+        (AbsoluteAxisCode::ABS_HAT0Y, hat(pad::DPAD_UP, pad::DPAD_DOWN)),
+    ]
+}
+
+impl VirtualPad for UinputPad {
+    fn update(&mut self, s: &GamepadState) -> Result<()> {
+        // Send only what changed, in one batch.
+        let mut events = Vec::new();
+        for (bit, code) in PAD_BUTTONS {
+            if s.pressed(bit) != self.last.pressed(bit) {
+                events.push(*KeyEvent::new(code, s.pressed(bit) as i32));
+            }
+        }
+        for ((code, new), (_, old)) in pad_axes(s).into_iter().zip(pad_axes(&self.last)) {
+            if new != old {
+                events.push(*AbsoluteAxisEvent::new(code, new));
+            }
+        }
+        self.last = *s;
+        if !events.is_empty() {
+            self.dev.emit(&events)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use remotepad_protocol::keys::KEYS;
+
+    #[test]
+    fn pad_axes_follow_linux_conventions() {
+        let s = GamepadState {
+            buttons: pad::DPAD_UP | pad::DPAD_RIGHT,
+            ly: i16::MIN,
+            ry: 100,
+            ..GamepadState::NEUTRAL
+        };
+        let axes: std::collections::HashMap<_, _> = pad_axes(&s).into_iter().collect();
+        assert_eq!(axes[&AbsoluteAxisCode::ABS_Y], 32767); // full down: protocol -y, Linux +y
+        assert_eq!(axes[&AbsoluteAxisCode::ABS_RY], -100);
+        assert_eq!(axes[&AbsoluteAxisCode::ABS_HAT0X], 1);
+        assert_eq!(axes[&AbsoluteAxisCode::ABS_HAT0Y], -1);
+        assert!(pad_axes(&GamepadState::NEUTRAL).iter().all(|(_, v)| *v == 0));
+    }
 
     #[test]
     fn partial_scrolls_add_up_to_notches() {

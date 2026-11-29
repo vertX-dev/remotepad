@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  * Plain JVM code (no Android APIs) so it can be unit-tested on the PC.
  */
 object Protocol {
-    const val VERSION = 2
+    const val VERSION = 3
     const val DEFAULT_PORT = 47800
     const val MAX_FRAME_LEN = 1024
     const val UDP_HEADER_LEN = 2 + 8 + 4
@@ -28,6 +28,7 @@ object Protocol {
         const val SCROLL: Byte = 0x12
         const val KEY: Byte = 0x20
         const val TEXT: Byte = 0x21
+        const val GAMEPAD: Byte = 0x30
     }
 
     internal object ServerType {
@@ -115,6 +116,7 @@ sealed interface ClientMsg {
     data class Key(val usage: Int, val pressed: Boolean) : ClientMsg
     /** Characters to type; at most 255 UTF-8 bytes (see [Protocol.chunkText]). */
     data class Text(val text: String) : ClientMsg
+    data class Gamepad(val state: GamepadState) : ClientMsg
 
     fun encode(): ByteArray = when (this) {
         is Hello -> {
@@ -147,6 +149,16 @@ sealed interface ClientMsg {
             .put(Protocol.ClientType.KEY)
             .putShort(usage.toShort())
             .put(if (pressed) 1 else 0)
+            .array()
+        is Gamepad -> ByteBuffer.allocate(13)
+            .put(Protocol.ClientType.GAMEPAD)
+            .putShort(state.buttons.toShort())
+            .putShort(state.lx.clampToShort())
+            .putShort(state.ly.clampToShort())
+            .putShort(state.rx.clampToShort())
+            .putShort(state.ry.clampToShort())
+            .put(state.lt.coerceIn(0, 255).toByte())
+            .put(state.rt.coerceIn(0, 255).toByte())
             .array()
         is Text -> {
             val bytes = Protocol.strBytes(text)

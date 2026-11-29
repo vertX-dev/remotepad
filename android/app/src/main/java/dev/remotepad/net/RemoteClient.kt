@@ -1,6 +1,7 @@
 package dev.remotepad.net
 
 import dev.remotepad.protocol.ClientMsg
+import dev.remotepad.protocol.GamepadState
 import dev.remotepad.protocol.MouseButton
 import dev.remotepad.protocol.Protocol
 import dev.remotepad.protocol.ProtocolException
@@ -122,6 +123,13 @@ class RemoteClient(private val scope: CoroutineScope) {
     /** [usage] is a HID usage from [dev.remotepad.protocol.Keys]. */
     fun key(usage: Int, pressed: Boolean) {
         connection?.reliable?.trySend(ClientMsg.Key(usage, pressed))
+    }
+
+    /** Snapshots normally go over UDP; [reliable] sends over TCP (e.g. the final neutral state). */
+    fun gamepad(state: GamepadState, reliable: Boolean = false) {
+        val conn = connection ?: return
+        val msg = ClientMsg.Gamepad(state)
+        if (reliable) conn.reliable.trySend(msg) else conn.lossy.trySend(msg)
     }
 
     fun text(text: String) {

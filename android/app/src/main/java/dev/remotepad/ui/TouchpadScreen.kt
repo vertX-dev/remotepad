@@ -45,7 +45,10 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import dev.remotepad.AppViewModel
+import dev.remotepad.Screen
 import dev.remotepad.keyboard.KeyCaptureView
 import dev.remotepad.protocol.Keys
 import dev.remotepad.net.ConnectionState
@@ -120,6 +123,7 @@ fun TouchpadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
             state,
             keyboardOn = keyboardOn,
             onToggleKeyboard = { keyboardOn = !keyboardOn },
+            onGamepad = { vm.screen = Screen.Gamepad },
             onDisconnect = vm::disconnect,
         )
         Touchpad(
@@ -167,6 +171,7 @@ private fun StatusBar(
     state: ConnectionState.Connected,
     keyboardOn: Boolean,
     onToggleKeyboard: () -> Unit,
+    onGamepad: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -191,8 +196,12 @@ private fun StatusBar(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onToggleKeyboard) { Text(if (keyboardOn) "Hide keys" else "Keyboard") }
-        TextButton(onClick = onDisconnect) { Text("Disconnect") }
+        TextButton(onClick = onToggleKeyboard) { Text(if (keyboardOn) "Hide keys" else "Keys") }
+        TextButton(onClick = onGamepad) { Text("Gamepad") }
+        TextButton(
+            onClick = onDisconnect,
+            modifier = Modifier.semantics { contentDescription = "Disconnect" },
+        ) { Text("✕") }
     }
 }
 

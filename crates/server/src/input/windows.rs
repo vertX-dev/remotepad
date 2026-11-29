@@ -1,12 +1,13 @@
-//! Windows backend: `SendInput` mouse and keyboard events.
+//! Windows backend: `SendInput` mouse and keyboard events, and virtual Xbox
+//! 360 controllers through the ViGEmBus driver.
 //!
 //! Windows refuses injected input aimed at windows running as administrator
 //! (UIPI) unless this server also runs as administrator. In that case
 //! `SendInput` reports 0 events sent and we return an error.
 
-use super::InputBackend;
-use anyhow::{Result, bail};
-use remotepad_protocol::MouseButton;
+use super::{InputBackend, VirtualPad};
+use anyhow::{Result, anyhow, bail};
+use remotepad_protocol::{GamepadState, MouseButton};
 use remotepad_protocol::keys::{self, usage};
 use std::collections::HashSet;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -24,7 +25,37 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 const XBUTTON1: u32 = 0x0001;
 const XBUTTON2: u32 = 0x0002;
 
-pub struct SendInputBackend;
+#[derive(Default)]
+pub struct SendInputBackend {
+    /// Connection to the ViGEmBus driver, opened when the first controller is needed.
+    vigem: Option<vigem_client::Client>,
+}
+
+const VIGEM_HELP: &str = "install the ViGEmBus driver to use the controller: \
+                          https://github.com/nefarius/ViGEmBus/releases";
+
+struct VigemPad {
+    // Unplugs itself when dropped.
+    target: vigem_client::Xbox360Wired<vigem_client::Client>,
+}
+
+impl VirtualPad for VigemPad {
+    fn update(&mut self, s: &GamepadState) -> Result<()> {
+        // The protocol's button bits and stick conventions are XInput's.
+        let gamepad = vigem_client::XGamepad {
+            buttons: vigem_client::XButtons::from(s.buttons),
+            left_trigger: s.lt,
+            right_trigger: s.rt,
+            thumb_lx: s.lx,
+            thumb_ly: s.ly,
+            thumb_rx: s.rx,
+            thumb_ry: s.ry,
+        };
+        self.target
+            .update(&gamepad)
+            .map_err(|e| anyhow!("ViGEm update failed: {e}"))
+    }
+}
 
 /// How to press a key on Windows.
 #[derive(Clone, Copy)]
@@ -263,6 +294,25 @@ impl InputBackend for SendInputBackend {
         }
         // One call, so typing can't interleave with the real keyboard.
         send(&inputs)
+    }
+
+    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>> {
+        if self.vigem.is_none() {
+            let client = vigem_client::Client::connect()
+                .map_err(|e| anyhow!("can't reach ViGEmBus ({e}); {VIGEM_HELP}"))?;
+            self.vigem = Some(client);
+        }
+        let client = self
+            .vigem
+            .as_ref()
+            .expect("connected above")
+            .try_clone()
+            .map_err(|e| anyhow!("ViGEm: {e}"))?;
+        let mut target =
+            vigem_client::Xbox360Wired::new(client, vigem_client::TargetId::XBOX360_WIRED);
+        target.plugin().map_err(|e| anyhow!("couldn't plug in the controller: {e}"))?;
+        target.wait_ready().map_err(|e| anyhow!("controller didn't become ready: {e}"))?;
+        Ok(Box::new(VigemPad { target }))
     }
 
     fn wants_key_repeat(&self) -> bool {

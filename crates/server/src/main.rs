@@ -7,7 +7,7 @@ mod session;
 use anyhow::{Context, Result};
 use clap::Parser;
 use input::{InputCmd, InputHandle, InputThread};
-use remotepad_protocol::{DEFAULT_PORT, decode_datagram};
+use remotepad_protocol::{ClientMsg, DEFAULT_PORT, decode_datagram};
 use session::SessionEntry;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket};
@@ -142,8 +142,18 @@ async fn udp_loop(sock: UdpSocket, shared: Arc<Shared>) {
                 }
             }
             session.last_seq = Some(header.seq);
+            // Gamepad messages are snapshots: one that arrives after a newer
+            // one would undo newer input, so drop it.
+            if matches!(msg, ClientMsg::Gamepad(_)) {
+                if let Some(last) = session.last_pad_seq
+                    && (header.seq.wrapping_sub(last) as i32) <= 0
+                {
+                    continue;
+                }
+                session.last_pad_seq = Some(header.seq);
+            }
         }
-        if let Some(cmd) = InputCmd::from_msg(msg) {
+        if let Some(cmd) = InputCmd::from_msg(msg, header.session_id) {
             shared.input.send(cmd);
         }
     }

@@ -1,6 +1,6 @@
-use super::InputBackend;
+use super::{InputBackend, VirtualPad};
 use anyhow::Result;
-use remotepad_protocol::{MouseButton, keys};
+use remotepad_protocol::{GamepadState, MouseButton, keys, pad};
 use std::collections::HashSet;
 
 /// Logs input instead of injecting it. For testing without touching the real mouse.
@@ -36,10 +36,42 @@ impl InputBackend for DryRun {
         Ok(())
     }
 
+    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>> {
+        log::info!("[dry-run] controller plugged in");
+        Ok(Box::new(DryRunPad))
+    }
+
     fn text(&mut self, text: &str, held_keys: &HashSet<u16>) -> Result<()> {
         let mut held: Vec<_> = held_keys.iter().filter_map(|&k| keys::name(k)).collect();
         held.sort();
         log::info!("[dry-run] text {text:?} (held: {held:?})");
         Ok(())
+    }
+}
+
+struct DryRunPad;
+
+const PAD_BUTTONS: [(u16, &str); 15] = [
+    (pad::A, "A"), (pad::B, "B"), (pad::X, "X"), (pad::Y, "Y"),
+    (pad::LB, "LB"), (pad::RB, "RB"), (pad::BACK, "Back"), (pad::START, "Start"),
+    (pad::GUIDE, "Guide"), (pad::LEFT_STICK, "L3"), (pad::RIGHT_STICK, "R3"),
+    (pad::DPAD_UP, "Up"), (pad::DPAD_DOWN, "Down"), (pad::DPAD_LEFT, "Left"),
+    (pad::DPAD_RIGHT, "Right"),
+];
+
+impl VirtualPad for DryRunPad {
+    fn update(&mut self, s: &GamepadState) -> Result<()> {
+        let buttons: Vec<_> = PAD_BUTTONS.iter().filter(|(b, _)| s.pressed(*b)).map(|(_, n)| *n).collect();
+        log::info!(
+            "[dry-run] pad [{}] L({}, {}) R({}, {}) LT {} RT {}",
+            buttons.join(" "), s.lx, s.ly, s.rx, s.ry, s.lt, s.rt
+        );
+        Ok(())
+    }
+}
+
+impl Drop for DryRunPad {
+    fn drop(&mut self) {
+        log::info!("[dry-run] controller unplugged");
     }
 }

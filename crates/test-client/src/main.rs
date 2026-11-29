@@ -7,11 +7,13 @@
 //!   remotepad-test --token <T> type "Hello!"   # type text
 //!   remotepad-test --token <T> key ctrl+shift+t # press a key combination
 //!   remotepad-test --token <T> stuck-test  # hold a button and a key, then vanish
+//!   remotepad-test --token <T> gamepad     # exercise the virtual controller
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use remotepad_protocol::io::{read_frame, write_frame};
 use remotepad_protocol::keys;
+use remotepad_protocol::{GamepadState, pad};
 use remotepad_protocol::{
     ClientMsg, DEFAULT_PORT, HEARTBEAT_INTERVAL_MS, MouseButton, PROTOCOL_VERSION,
     SCROLL_UNITS_PER_NOTCH, ServerMsg, UdpHeader, encode_datagram,
@@ -64,6 +66,16 @@ enum Cmd {
     Type { text: String },
     /// Press a key or combination, e.g. `enter`, `ctrl+c`, `alt+f4`.
     Key { combo: String },
+    /// Run through the virtual controller: buttons, sticks, triggers, D-pad.
+    Gamepad {
+        /// Wait this long (sending neutral) before starting, e.g. to attach a reader.
+        #[arg(long, default_value_t = 0.0)]
+        wait: f64,
+        /// Also check that a late (older) packet is ignored, and that holding A
+        /// then going quiet gets the controller centered by the server.
+        #[arg(long)]
+        edge_cases: bool,
+    },
     /// Press a button and a key and disconnect without releasing them. The
     /// server should release them on its own.
     StuckTest {
@@ -272,6 +284,56 @@ async fn main() -> Result<()> {
             }
             c.ping().await?;
             println!("pressed {combo}");
+        }
+        Cmd::Gamepad { wait, edge_cases } => {
+            let mut last_beat = Instant::now();
+            // Sends `state` every 10 ms for `ms`, with heartbeats.
+            async fn hold(c: &mut Client, state: GamepadState, ms: u64, last_beat: &mut Instant) -> Result<()> {
+                let end = Instant::now() + Duration::from_millis(ms);
+                while Instant::now() < end {
+                    c.udp(ClientMsg::Gamepad(state)).await?;
+                    if last_beat.elapsed() >= Duration::from_millis(HEARTBEAT_INTERVAL_MS) {
+                        c.heartbeat().await?;
+                        *last_beat = Instant::now();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok(())
+            }
+            let n = GamepadState::NEUTRAL;
+            hold(&mut c, n, (wait * 1000.0) as u64 + 50, &mut last_beat).await?;
+            println!("A, then B");
+            hold(&mut c, GamepadState { buttons: pad::A, ..n }, 200, &mut last_beat).await?;
+            hold(&mut c, GamepadState { buttons: pad::B, ..n }, 200, &mut last_beat).await?;
+            println!("left stick: full right, full up");
+            hold(&mut c, GamepadState { lx: i16::MAX, ..n }, 200, &mut last_beat).await?;
+            hold(&mut c, GamepadState { ly: i16::MAX, ..n }, 200, &mut last_beat).await?;
+            println!("right stick left + right trigger, D-pad up-right + LB");
+            hold(&mut c, GamepadState { rx: i16::MIN, rt: 255, ..n }, 200, &mut last_beat).await?;
+            hold(&mut c, GamepadState { buttons: pad::DPAD_UP | pad::DPAD_RIGHT | pad::LB, ..n }, 200, &mut last_beat).await?;
+            hold(&mut c, n, 200, &mut last_beat).await?;
+
+            if edge_cases {
+                println!("late packet: X at seq N, then Y with an older seq (must be ignored)");
+                c.udp(ClientMsg::Gamepad(GamepadState { buttons: pad::X, ..n })).await?;
+                let newest = c.seq;
+                c.seq = newest - 5; // next datagram goes out as newest-4
+                c.udp(ClientMsg::Gamepad(GamepadState { buttons: pad::Y, ..n })).await?;
+                c.seq = newest;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                hold(&mut c, n, 100, &mut last_beat).await?;
+
+                println!("holding A, then going quiet (heartbeats only): server should center it after 1 s");
+                hold(&mut c, GamepadState { buttons: pad::A, ..n }, 100, &mut last_beat).await?;
+                for _ in 0..3 {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    c.heartbeat().await?;
+                }
+            }
+            // Leave neutral over TCP, the way the app does when closing the controller.
+            c.tcp(ClientMsg::Gamepad(n)).await?;
+            c.ping().await?;
+            println!("done");
         }
         Cmd::StuckTest { go_silent } => {
             c.tcp(ClientMsg::MouseButton {

@@ -1,6 +1,8 @@
 package dev.remotepad.net
 
+import dev.remotepad.protocol.GamepadState
 import dev.remotepad.protocol.Keys
+import dev.remotepad.protocol.Pad
 import dev.remotepad.protocol.MouseButton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +62,10 @@ class RemoteClientServerTest {
         client.key(Keys.LEFT_CTRL, false)
         client.text("Hello from Kotlin! " + "é".repeat(150))
         client.key(Keys.LEFT_SHIFT, true) // left held: the server must release it
+        // Controller: A + stick over UDP, then neutral over TCP like the app on close.
+        client.gamepad(GamepadState(buttons = Pad.A, lx = 16000, ly = -16000, rt = 255))
+        delay(50)
+        client.gamepad(GamepadState.NEUTRAL, reliable = true)
 
         val withRtt = withTimeout(3000) {
             client.state.first { it is ConnectionState.Connected && it.rttMs != null }

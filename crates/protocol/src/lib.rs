@@ -15,7 +15,7 @@ pub mod io;
 pub mod keys;
 
 /// Bumped on any incompatible change to the wire format.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 /// Default port. The server listens on this number for both TCP and UDP.
 pub const DEFAULT_PORT: u16 = 47800;
 /// Largest TCP frame body a peer may send.
@@ -42,6 +42,7 @@ mod client_type {
     pub const SCROLL: u8 = 0x12;
     pub const KEY: u8 = 0x20;
     pub const TEXT: u8 = 0x21;
+    pub const GAMEPAD: u8 = 0x30;
 }
 
 /// Message type ids, server to client.
@@ -49,6 +50,61 @@ mod server_type {
     pub const WELCOME: u8 = 0x81;
     pub const PONG: u8 = 0x82;
     pub const REJECT: u8 = 0x83;
+}
+
+/// Complete state of a virtual Xbox-style controller. Sent as a snapshot,
+/// so a lost packet is simply replaced by the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct GamepadState {
+    /// Bitmask of [`pad`] buttons (same bits as XInput's `wButtons`).
+    pub buttons: u16,
+    /// Sticks: -32768..=32767, positive x = right, positive y = up.
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    /// Triggers: 0 = released, 255 = fully pressed.
+    pub lt: u8,
+    pub rt: u8,
+}
+
+impl GamepadState {
+    pub const NEUTRAL: GamepadState = GamepadState {
+        buttons: 0,
+        lx: 0,
+        ly: 0,
+        rx: 0,
+        ry: 0,
+        lt: 0,
+        rt: 0,
+    };
+
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::NEUTRAL
+    }
+
+    pub fn pressed(&self, button: u16) -> bool {
+        self.buttons & button != 0
+    }
+}
+
+/// Gamepad button bits. Identical to XInput, so Windows passes them through.
+pub mod pad {
+    pub const DPAD_UP: u16 = 0x0001;
+    pub const DPAD_DOWN: u16 = 0x0002;
+    pub const DPAD_LEFT: u16 = 0x0004;
+    pub const DPAD_RIGHT: u16 = 0x0008;
+    pub const START: u16 = 0x0010;
+    pub const BACK: u16 = 0x0020;
+    pub const LEFT_STICK: u16 = 0x0040;
+    pub const RIGHT_STICK: u16 = 0x0080;
+    pub const LB: u16 = 0x0100;
+    pub const RB: u16 = 0x0200;
+    pub const GUIDE: u16 = 0x0400;
+    pub const A: u16 = 0x1000;
+    pub const B: u16 = 0x2000;
+    pub const X: u16 = 0x4000;
+    pub const Y: u16 = 0x8000;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +167,9 @@ pub enum ClientMsg {
     /// Press or release a key. `usage` is a USB HID Keyboard-page usage ID
     /// (see [`keys`]); unknown values are ignored.
     Key { usage: u16, pressed: bool },
+    /// The phone's virtual controller. Each session gets its own controller
+    /// on the PC, created on the first message.
+    Gamepad(GamepadState),
     /// Type these characters. `\n` presses Enter, `\t` Tab. Characters the PC
     /// can't type are skipped. At most 255 bytes; split longer text.
     Text { text: String },
@@ -121,7 +180,10 @@ impl ClientMsg {
     /// leave the PC in a wrong state (a lost button release = stuck button)
     /// must go over TCP.
     pub fn allowed_over_udp(&self) -> bool {
-        matches!(self, ClientMsg::MouseMove { .. } | ClientMsg::Scroll { .. })
+        matches!(
+            self,
+            ClientMsg::MouseMove { .. } | ClientMsg::Scroll { .. } | ClientMsg::Gamepad(_)
+        )
     }
 }
 
@@ -318,6 +380,16 @@ impl ClientMsg {
                 w.u8(client_type::TEXT);
                 w.str(text);
             }
+            ClientMsg::Gamepad(g) => {
+                w.u8(client_type::GAMEPAD);
+                w.u16(g.buttons);
+                w.i16(g.lx);
+                w.i16(g.ly);
+                w.i16(g.rx);
+                w.i16(g.ry);
+                w.u8(g.lt);
+                w.u8(g.rt);
+            }
         }
     }
 
@@ -354,6 +426,15 @@ impl ClientMsg {
                 pressed: r.bool()?,
             },
             client_type::TEXT => ClientMsg::Text { text: r.str()? },
+            client_type::GAMEPAD => ClientMsg::Gamepad(GamepadState {
+                buttons: r.u16()?,
+                lx: r.i16()?,
+                ly: r.i16()?,
+                rx: r.i16()?,
+                ry: r.i16()?,
+                lt: r.u8()?,
+                rt: r.u8()?,
+            }),
             other => return Err(DecodeError::UnknownType(other)),
         };
         r.finish()?;
@@ -474,6 +555,16 @@ mod tests {
             ClientMsg::Key { usage: keys::usage::LEFT_CTRL, pressed: true },
             ClientMsg::Key { usage: 0x04, pressed: false },
             ClientMsg::Text { text: "Hi, ñ!\n".into() },
+            ClientMsg::Gamepad(GamepadState::NEUTRAL),
+            ClientMsg::Gamepad(GamepadState {
+                buttons: pad::A | pad::DPAD_LEFT | pad::Y,
+                lx: i16::MIN,
+                ly: i16::MAX,
+                rx: -1,
+                ry: 1,
+                lt: 255,
+                rt: 7,
+            }),
         ];
         for button in MouseButton::ALL {
             v.push(ClientMsg::MouseButton { button, pressed: true });
@@ -558,6 +649,11 @@ mod tests {
         assert_eq!(frame(&[0x02, 0, 0, 0, 9]), [0x00, 0x05, 0x02, 0, 0, 0, 9]);
         assert_eq!(ClientMsg::Key { usage: 0x04, pressed: true }.encode(), [0x20, 0x00, 0x04, 0x01]);
         assert_eq!(ClientMsg::Text { text: "hi".into() }.encode(), [0x21, 2, b'h', b'i']);
+        let g = GamepadState { buttons: pad::A | pad::DPAD_UP, lx: 1, ly: -1, rx: 256, ry: 0, lt: 255, rt: 0 };
+        assert_eq!(
+            ClientMsg::Gamepad(g).encode(),
+            [0x30, 0x10, 0x01, 0x00, 0x01, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0xFF, 0x00]
+        );
         let dgram = encode_datagram(
             UdpHeader { session_id: 0x0102030405060708, seq: 3 },
             &ClientMsg::Scroll { dx: 0, dy: 120 },

@@ -3,10 +3,10 @@
 Use an Android phone as a touchpad, keyboard, custom button panel and gamepad for
 your PC (Linux and Windows) over local Wi-Fi.
 
-**Status:** steps 1 and 2 of the roadmap. The Android app works as a touchpad (move,
-tap to click, two-finger scroll, hold-able mouse buttons) and a keyboard (phone
-keyboard typing, special keys, sticky modifiers, shortcuts). The PC server turns that
-into real mouse and keyboard input.
+**Status:** steps 1–3 of the roadmap. The Android app works as a touchpad (move, tap to
+click, two-finger scroll, hold-able mouse buttons), a keyboard (phone keyboard typing,
+special keys, sticky modifiers, shortcuts) and an Xbox 360 controller. The PC server
+turns that into real mouse, keyboard and controller input.
 
 ## Layout
 
@@ -56,6 +56,21 @@ Tap **Keyboard** for the phone keyboard plus a panel of keys it doesn't have:
 
 A hardware keyboard paired with the phone works too.
 
+Tap **Gamepad** for a landscape, full-screen Xbox controller:
+- left stick and D-pad on the left; A/B/X/Y and right stick on the right
+- LB/LT and RB/RT across the top, Back / Guide (⊙) / Start in the middle
+- the sticks float: the stick centers wherever your thumb lands in its area
+- you can slide across the D-pad and between A/B/X/Y; one thumb between two face
+  buttons presses both
+- triggers are on/off (fully pressed while touched)
+- Back or "Touchpad" returns to the touchpad
+
+Each connected phone is its own controller, so two phones make two players. The PC
+sees a wired Xbox 360 controller: on Linux through uinput (games, Steam and SDL
+recognize it with no setup), on Windows through the
+[ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, which you need to
+install once.
+
 **Typing on Linux** assumes the PC's active layout is US. Characters that aren't on a
 US keyboard (é, Cyrillic) are skipped for now. Switch the PC to the US layout while
 typing from the phone. Windows has no such limit: it types with the layout of the
@@ -88,6 +103,7 @@ cargo run -p remotepad-test -- --token <TOKEN> scroll -3
 cargo run -p remotepad-test -- --token <TOKEN> type "Hello!"
 cargo run -p remotepad-test -- --token <TOKEN> key ctrl+shift+t
 cargo run -p remotepad-test -- --token <TOKEN> stuck-test   # server must release button + key
+cargo run -p remotepad-test -- --token <TOKEN> gamepad --edge-cases
 ```
 
 Add `--host <PC IP>` when testing from another machine. Run the server with
@@ -116,7 +132,8 @@ If a firewall is running, open port 47800 for both TCP and UDP.
 ## Windows setup
 
 Install Rust with the MSVC toolchain, then use the same `cargo run` commands. Allow the
-server through Windows Firewall on private networks when asked.
+server through Windows Firewall on private networks when asked. For the controller,
+install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases).
 
 Windows blocks injected input into windows running as administrator (Task Manager,
 installers, UAC prompts). To control those, run the server as administrator.
@@ -134,7 +151,7 @@ installers, UAC prompts). To control those, run the server as administrator.
 
 1. ~~PC server + touchpad (mouse, clicks, scroll)~~ ← done
 2. ~~Keyboard: typed text and special keys~~ ← done
-3. Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)
+3. ~~Virtual gamepad: Linux (uinput, shows up as an Xbox 360 pad), then Windows (ViGEmBus)~~ ← done
 4. Custom button layouts and profiles in the app
 5. QR pairing, auto-discovery (mDNS), tray icon, start on boot
 6. Polish: latency tuning, haptics, gyro aiming, per-game profiles

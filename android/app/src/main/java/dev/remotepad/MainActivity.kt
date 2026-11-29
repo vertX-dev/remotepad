@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.remotepad.net.ConnectionState
 import dev.remotepad.ui.ConnectScreen
+import dev.remotepad.ui.GamepadScreen
 import dev.remotepad.ui.RemotePadTheme
 import dev.remotepad.ui.TouchpadScreen
 
@@ -26,7 +27,10 @@ class MainActivity : ComponentActivity() {
                 val state by vm.state.collectAsStateWithLifecycle()
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     when (val s = state) {
-                        is ConnectionState.Connected -> TouchpadScreen(vm, s)
+                        is ConnectionState.Connected -> when (vm.screen) {
+                            Screen.Touchpad -> TouchpadScreen(vm, s)
+                            Screen.Gamepad -> GamepadScreen(vm, s)
+                        }
                         else -> ConnectScreen(vm, s)
                     }
                 }

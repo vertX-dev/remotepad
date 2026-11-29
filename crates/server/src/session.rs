@@ -24,6 +24,8 @@ pub struct SessionEntry {
     pub peer_ip: IpAddr,
     /// Last UDP sequence number seen, for spotting packet loss.
     pub last_seq: Option<u32>,
+    /// Sequence number of the last gamepad snapshot applied; older ones are dropped.
+    pub last_pad_seq: Option<u32>,
 }
 
 pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
@@ -124,7 +126,7 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
                     ClientMsg::Key { usage, pressed } => session.track(Held::Key(usage), pressed),
                     _ => {}
                 }
-                if let Some(cmd) = InputCmd::from_msg(other) {
+                if let Some(cmd) = InputCmd::from_msg(other, session.id) {
                     shared.input.send(cmd);
                 }
             }
@@ -155,6 +157,7 @@ impl SessionGuard {
             SessionEntry {
                 peer_ip,
                 last_seq: None,
+                last_pad_seq: None,
             },
         );
         drop(sessions);
@@ -177,6 +180,7 @@ impl SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.shared.sessions.lock().unwrap().remove(&self.id);
+        self.shared.input.send(InputCmd::GamepadRemove { session: self.id });
         for item in self.held.drain() {
             log::info!("session {:016x}: releasing {item:?}", self.id);
             self.shared.input.release(item);

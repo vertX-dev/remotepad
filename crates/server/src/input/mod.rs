@@ -6,8 +6,8 @@
 
 use anyhow::Result;
 use remotepad_protocol::keys;
-use remotepad_protocol::{ClientMsg, MouseButton};
-use std::collections::HashSet;
+use remotepad_protocol::{ClientMsg, GamepadState, MouseButton};
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,11 +27,15 @@ pub enum InputCmd {
     Scroll { dx: i32, dy: i32 },
     Key { usage: u16, pressed: bool },
     Text(String),
+    /// New state for `session`'s controller (plugged in on first use).
+    Gamepad { session: u64, state: GamepadState },
+    /// `session` ended: unplug its controller.
+    GamepadRemove { session: u64 },
 }
 
 impl InputCmd {
-    /// Converts an input message. Returns `None` for control messages.
-    pub fn from_msg(msg: ClientMsg) -> Option<Self> {
+    /// Converts an input message from `session`. Returns `None` for control messages.
+    pub fn from_msg(msg: ClientMsg, session: u64) -> Option<Self> {
         match msg {
             ClientMsg::MouseMove { dx, dy } => Some(InputCmd::MouseMove {
                 dx: dx.into(),
@@ -46,6 +50,7 @@ impl InputCmd {
             }),
             ClientMsg::Key { usage, pressed } => Some(InputCmd::Key { usage, pressed }),
             ClientMsg::Text { text } => Some(InputCmd::Text(text)),
+            ClientMsg::Gamepad(state) => Some(InputCmd::Gamepad { session, state }),
             ClientMsg::Hello { .. } | ClientMsg::Ping { .. } => None,
         }
     }
@@ -58,7 +63,12 @@ pub enum Held {
     Key(u16),
 }
 
-/// A way of making the OS believe a mouse and keyboard exist.
+/// A virtual game controller. Dropping it unplugs it.
+pub trait VirtualPad {
+    fn update(&mut self, state: &GamepadState) -> Result<()>;
+}
+
+/// A way of making the OS believe a mouse, keyboard and controllers exist.
 pub trait InputBackend: Send {
     /// Shown in the startup banner.
     fn describe(&self) -> String;
@@ -71,6 +81,8 @@ pub trait InputBackend: Send {
     /// modifier the user latched), so the backend doesn't press or release
     /// them itself.
     fn text(&mut self, text: &str, held_keys: &HashSet<u16>) -> Result<()>;
+    /// Plugs in a new virtual Xbox 360 controller.
+    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>>;
     /// Whether held keys need repeating by us. Linux compositors repeat on
     /// their own; Windows doesn't repeat injected keys.
     fn wants_key_repeat(&self) -> bool {
@@ -86,7 +98,7 @@ pub fn create_backend(dry_run: bool) -> Result<Box<dyn InputBackend>> {
     #[cfg(target_os = "linux")]
     return Ok(Box::new(linux::Uinput::new()?));
     #[cfg(windows)]
-    return Ok(Box::new(windows::SendInputBackend));
+    return Ok(Box::new(windows::SendInputBackend::default()));
     #[cfg(not(any(target_os = "linux", windows)))]
     anyhow::bail!("this OS isn't supported yet; run with --dry-run");
 }
@@ -191,6 +203,15 @@ impl InputThread {
 /// Typical keyboard repeat timing.
 const REPEAT_DELAY: Duration = Duration::from_millis(500);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(33);
+/// A controller that hears nothing for this long goes back to neutral
+/// (clients resend their state at least every 100 ms).
+const PAD_STALE: Duration = Duration::from_millis(1000);
+
+struct PadEntry {
+    pad: Box<dyn VirtualPad>,
+    state: GamepadState,
+    updated: Instant,
+}
 
 fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
     let mut held_buttons: HashSet<MouseButton> = HashSet::new();
@@ -198,29 +219,56 @@ fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
     // The key being auto-repeated and when it next fires (Windows only).
     let mut repeat: Option<(u16, Instant)> = None;
     let software_repeat = backend.wants_key_repeat();
+    // One controller per session. `None` = creating it failed; don't retry
+    // (and re-log) on every packet.
+    let mut pads: HashMap<u64, Option<PadEntry>> = HashMap::new();
     // Errors can repeat 100+ times a second (e.g. Windows blocks input while
     // a UAC prompt is open), so only log when the state changes.
     let mut failing = false;
 
     loop {
-        let env = match repeat {
-            Some((usage, at)) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                Ok(env) => env,
-                Err(RecvTimeoutError::Timeout) => {
-                    let _ = backend.key(usage, true);
-                    repeat = Some((usage, at + REPEAT_INTERVAL));
-                    continue;
-                }
+        // Wake up for the next key repeat or stale-controller check.
+        let pad_deadline = pads
+            .values()
+            .flatten()
+            .filter(|e| !e.state.is_neutral())
+            .map(|e| e.updated + PAD_STALE)
+            .min();
+        let deadline = [repeat.map(|(_, at)| at), pad_deadline].into_iter().flatten().min();
+        let env = match deadline {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(env) => Some(env),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             },
             None => match rx.recv() {
-                Ok(env) => env,
+                Ok(env) => Some(env),
                 Err(_) => break,
             },
         };
+
+        let now = Instant::now();
+        if let Some((usage, at)) = repeat
+            && now >= at
+        {
+            let _ = backend.key(usage, true);
+            repeat = Some((usage, at + REPEAT_INTERVAL));
+        }
+        for (session, entry) in pads.iter_mut() {
+            if let Some(e) = entry
+                && !e.state.is_neutral()
+                && now >= e.updated + PAD_STALE
+            {
+                log::info!("session {session:016x}: controller went quiet, centering it");
+                e.state = GamepadState::NEUTRAL;
+                let _ = e.pad.update(&e.state);
+            }
+        }
+
         let cmd = match env {
-            Envelope::Cmd(cmd) => cmd,
-            Envelope::Shutdown => break,
+            None => continue,
+            Some(Envelope::Cmd(cmd)) => cmd,
+            Some(Envelope::Shutdown) => break,
         };
         let result = match cmd {
             InputCmd::MouseMove { dx, dy } => backend.mouse_move(dx, dy),
@@ -248,6 +296,40 @@ fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
                 backend.key(usage, pressed)
             }
             InputCmd::Text(text) => backend.text(&text, &held_keys),
+            InputCmd::Gamepad { session, state } => {
+                let entry = pads.entry(session).or_insert_with(|| match backend.create_pad() {
+                    Ok(pad) => {
+                        log::info!("session {session:016x}: controller plugged in");
+                        Some(PadEntry {
+                            pad,
+                            state: GamepadState::NEUTRAL,
+                            updated: now,
+                        })
+                    }
+                    Err(e) => {
+                        log::warn!("couldn't create a virtual controller: {e:#}");
+                        None
+                    }
+                });
+                match entry {
+                    Some(e) => {
+                        e.updated = now;
+                        if e.state != state {
+                            e.state = state;
+                            e.pad.update(&state)
+                        } else {
+                            Ok(()) // keepalive
+                        }
+                    }
+                    None => Ok(()),
+                }
+            }
+            InputCmd::GamepadRemove { session } => {
+                if let Some(Some(_)) = pads.remove(&session) {
+                    log::info!("session {session:016x}: controller unplugged");
+                }
+                Ok(())
+            }
         };
         match result {
             Ok(()) if failing => {
@@ -271,6 +353,8 @@ fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
         log::info!("releasing key {} on shutdown", keys::name(usage).unwrap_or("?"));
         let _ = backend.key(usage, false);
     }
+    // Dropping the controllers unplugs them.
+    drop(pads);
 }
 
 #[cfg(test)]

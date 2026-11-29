@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.remotepad.gamepad.GamepadController
 import dev.remotepad.keyboard.KeySink
 import dev.remotepad.keyboard.KeyboardController
 import dev.remotepad.net.ConnectionState
@@ -19,11 +20,18 @@ import dev.remotepad.touchpad.TouchpadSettings
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+/** Which control surface is shown while connected. */
+enum class Screen { Touchpad, Gamepad }
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("remotepad", Context.MODE_PRIVATE)
 
     val client = RemoteClient(viewModelScope)
     val state: StateFlow<ConnectionState> = client.state
+
+    var screen by mutableStateOf(Screen.Touchpad)
+
+    val gamepad = GamepadController { state, reliable -> client.gamepad(state, reliable) }
 
     val keyboard = KeyboardController(object : KeySink {
         override fun key(usage: Int, pressed: Boolean) = client.key(usage, pressed)
