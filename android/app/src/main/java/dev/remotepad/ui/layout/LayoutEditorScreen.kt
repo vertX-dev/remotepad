@@ -52,7 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -66,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.remotepad.AppViewModel
 import dev.remotepad.gamepad.trackPointer
+import dev.remotepad.layout.Arrange
 import dev.remotepad.layout.ButtonAction
 import dev.remotepad.layout.Control
 import dev.remotepad.layout.ControlType
@@ -101,36 +105,52 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
     var draft by remember(original.id) { mutableStateOf(original) }
     var canUndo by remember(original.id) { mutableStateOf(false) }
     var canRedo by remember(original.id) { mutableStateOf(false) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+    /** Selected controls (a group is always selected whole). */
+    var selection by remember { mutableStateOf(emptySet<String>()) }
+    /** The one tapped last: its settings open, it gets the resize handle, others copy its size. */
+    var primaryId by remember { mutableStateOf<String?>(null) }
+    var selectMany by remember { mutableStateOf(false) }
     var showProps by remember { mutableStateOf(false) }
+    var showArrange by remember { mutableStateOf(false) }
+    /** Arrange panel on the other side (left / top), out of the way of the selection. */
+    var arrangeFlipped by remember { mutableStateOf(false) }
+    var fineSteps by remember { mutableStateOf(false) }
+    /** Drag-to-select rectangle, in screen fractions. */
+    var marquee by remember { mutableStateOf<Arrange.Bounds?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    val selected = draft.controls.find { it.id == selectedId }
+    val primary = draft.controls.find { it.id == primaryId }
+    val selectedControls = draft.controls.filter { it.id in selection }
 
     fun sync() {
         draft = history.current
         canUndo = history.canUndo
         canRedo = history.canRedo
-        if (draft.controls.none { it.id == selectedId }) {
-            selectedId = null
-            showProps = false
-        }
+        val ids = draft.controls.map { it.id }.toSet()
+        selection = selection intersect ids
+        if (primaryId !in selection) primaryId = selection.firstOrNull()
+        if (primaryId == null) showProps = false
     }
     /** [key]: changes with the same key close together undo as one step. */
     fun commit(next: Layout, key: String?) {
         history.change(next, key)
         sync()
     }
-    fun update(c: Control, key: String = "settings:${c.id}") {
-        commit(draft.copy(controls = draft.controls.map { if (it.id == c.id) c else it }), key)
+    fun arrange(key: String? = null, f: (List<Control>) -> List<Control>) {
+        commit(draft.copy(controls = f(draft.controls)), key)
     }
-    fun remove(id: String) {
-        commit(draft.copy(controls = draft.controls.filterNot { it.id == id }), null)
+    fun update(c: Control, key: String = "settings:${c.id}") {
+        arrange(key) { cs -> cs.map { if (it.id == c.id) c else it } }
+    }
+    fun select(ids: Set<String>, primary: String? = ids.firstOrNull()) {
+        selection = ids
+        primaryId = primary
+        if (primary == null) showProps = false
     }
     fun add(c: Control) {
-        commit(draft.copy(controls = draft.controls + c), null)
-        selectedId = c.id
-        showProps = true
+        arrange { it + c }
+        select(setOf(c.id))
+        if (!showArrange) showProps = true
     }
     fun undo() {
         history.undo()
@@ -144,69 +164,92 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
         vm.saveLayout(draft)
         vm.openLayout(draft.id)
     }
+    fun openArrange() {
+        showProps = false
+        showArrange = true
+        // Start on the side away from what's selected.
+        if (selectedControls.isNotEmpty()) {
+            val b = Arrange.bounds(selectedControls)
+            arrangeFlipped = if (draft.portrait) b.centerY > 0.55f else b.centerX > 0.6f
+        }
+    }
 
     BackHandler {
         when {
             showProps -> showProps = false
+            showArrange -> showArrange = false
+            selectMany -> selectMany = false
             else -> done()
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-        // Toolbar.
+        // Toolbar: the title gives way first; the buttons scroll sideways if they still don't fit.
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(LAYOUT_BAR_HEIGHT)
-                // Upright the buttons don't fit: let the bar scroll sideways.
-                .then(if (draft.portrait) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-                .padding(horizontal = 12.dp),
+                .padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (!draft.portrait) {
-                Text(
-                    "Editing: ${draft.name}",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(Modifier.weight(1f))
-            }
-            TextButton(::undo, enabled = canUndo, contentPadding = BAR_BUTTON_PADDING) { Text("↶ Undo") }
-            TextButton(::redo, enabled = canRedo, contentPadding = BAR_BUTTON_PADDING) { Text("↷ Redo") }
-            Box {
-                TextButton({ addMenu = true }, contentPadding = BAR_BUTTON_PADDING) { Text("+ Add") }
-                DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
-                    for ((label, type) in listOf(
-                        "Button" to ControlType.Button,
-                        "Stick" to ControlType.Stick,
-                        "D-pad" to ControlType.DPad,
-                        "Touchpad area" to ControlType.Touchpad,
-                        "Analog trigger" to ControlType.Trigger,
-                        "Gyro aim" to ControlType.Gyro,
-                    )) {
-                        DropdownMenuItem(text = { Text(label) }, onClick = {
-                            addMenu = false
-                            add(newControl(type))
-                        })
+            Text(
+                "Editing: ${draft.name}",
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(::undo, enabled = canUndo, contentPadding = BAR_BUTTON_PADDING) { Text("↶", style = MaterialTheme.typography.titleLarge) }
+                TextButton(::redo, enabled = canRedo, contentPadding = BAR_BUTTON_PADDING) { Text("↷", style = MaterialTheme.typography.titleLarge) }
+                Box {
+                    TextButton({ addMenu = true }, contentPadding = BAR_BUTTON_PADDING) { Text("+ Add") }
+                    DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                        for ((label, type) in listOf(
+                            "Button" to ControlType.Button,
+                            "Stick" to ControlType.Stick,
+                            "D-pad" to ControlType.DPad,
+                            "Touchpad area" to ControlType.Touchpad,
+                            "Analog trigger" to ControlType.Trigger,
+                            "Gyro aim" to ControlType.Gyro,
+                        )) {
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                addMenu = false
+                                add(newControl(type))
+                            })
+                        }
                     }
                 }
+                FilterChip(selectMany, { selectMany = !selectMany }, label = { Text("Select many") })
+                FilterChip(showArrange, { if (showArrange) showArrange = false else openArrange() }, label = { Text("Arrange") })
+                TextButton(
+                    { showArrange = false; showProps = true },
+                    enabled = primary != null,
+                    contentPadding = BAR_BUTTON_PADDING,
+                ) { Text("Settings") }
+                TextButton(
+                    {
+                        val (next, copies) = Arrange.duplicate(draft.controls, selection, 0.03f, 0.05f)
+                        arrange { next }
+                        select(copies)
+                    },
+                    enabled = selection.isNotEmpty(),
+                    contentPadding = BAR_BUTTON_PADDING,
+                ) { Text("Duplicate") }
+                TextButton(
+                    { val gone = selection; arrange { cs -> cs.filterNot { it.id in gone } } },
+                    enabled = selection.isNotEmpty(),
+                    contentPadding = BAR_BUTTON_PADDING,
+                ) { Text(if (selection.size > 1) "Delete ${selection.size}" else "Delete") }
+                TextButton({ if (draft == original) vm.openLayout(original.id) else confirmDiscard = true }, contentPadding = BAR_BUTTON_PADDING) {
+                    Text("Discard")
+                }
+                TextButton(::done, contentPadding = BAR_BUTTON_PADDING) { Text("Done") }
             }
-            TextButton({ showProps = true }, enabled = selected != null, contentPadding = BAR_BUTTON_PADDING) { Text("Settings") }
-            TextButton(
-                { selected?.let { add(it.copy(id = newId(), x = (it.x + 0.03f).coerceAtMost(1f - it.w), y = (it.y + 0.05f).coerceAtMost(1f - it.h))) } },
-                enabled = selected != null,
-                contentPadding = BAR_BUTTON_PADDING,
-            ) { Text("Duplicate") }
-            TextButton({ selected?.let { remove(it.id) } }, enabled = selected != null, contentPadding = BAR_BUTTON_PADDING) {
-                Text("Delete")
-            }
-            TextButton({ if (draft == original) vm.openLayout(original.id) else confirmDiscard = true }, contentPadding = BAR_BUTTON_PADDING) {
-                Text("Discard")
-            }
-            TextButton(::done, contentPadding = BAR_BUTTON_PADDING) { Text("Done") }
         }
 
         BoxWithConstraints(
@@ -220,17 +263,45 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
             val h = constraints.maxHeight.toFloat()
             val stepX = with(density) { GRID.toPx() } / w
             val stepY = with(density) { GRID.toPx() } / h
+            val dpX = with(density) { 1.dp.toPx() } / w
+            val dpY = with(density) { 1.dp.toPx() } / h
             val minW = with(density) { MIN_CONTROL.toPx() } / w
             val minH = with(density) { MIN_CONTROL.toPx() } / h
             val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
             val outline = MaterialTheme.colorScheme.outline
             val accent = MaterialTheme.colorScheme.tertiary
 
-            // Background: dot grid; tapping it deselects.
+            // Background: dot grid. Tapping it deselects; dragging across it selects what the rectangle touches.
             Canvas(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) { detectTapGestures { selectedId = null; showProps = false } },
+                    .pointerInput(w, h) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val from = down.position
+                            var dragged = false
+                            trackPointer(down.id) { change ->
+                                val to = change.position
+                                if (!dragged && (to - from).getDistance() > viewConfiguration.touchSlop) dragged = true
+                                if (dragged) {
+                                    marquee = Arrange.Bounds(
+                                        minOf(from.x, to.x) / w, minOf(from.y, to.y) / h,
+                                        maxOf(from.x, to.x) / w, maxOf(from.y, to.y) / h,
+                                    )
+                                }
+                            }
+                            val rect = marquee
+                            marquee = null
+                            if (rect == null) {
+                                if (!selectMany) select(emptySet())
+                            } else {
+                                val hit = Arrange.withGroups(draft.controls, Arrange.inside(draft.controls, rect))
+                                val next = if (selectMany) selection + hit else hit
+                                select(next, primaryId?.takeIf { it in next } ?: hit.firstOrNull())
+                            }
+                            showProps = false
+                        }
+                    },
             ) {
                 val step = GRID.toPx() * 4
                 var x = 0f
@@ -248,7 +319,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                 key(c.id) {
                     AtControl(c) {
                         ControlBody(c, NoopSink, vm.settings) { _, _, _ -> }
-                        val isSelected = c.id == selectedId
+                        val isSelected = c.id in selection
                         // On top of the control, so the control itself never gets touches.
                         Box(
                             Modifier
@@ -262,9 +333,11 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         down.consume()
-                                        val wasSelected = selectedId == c.id
-                                        selectedId = c.id
+                                        val wasSelected = c.id in selection
+                                        val mine = Arrange.withGroups(draft.controls, setOf(c.id))
+                                        if (!wasSelected) select(if (selectMany) selection + mine else mine, c.id)
                                         history.newStep() // each drag is its own undo step
+                                        val moving = selection
                                         val start = draft.controls.find { it.id == c.id } ?: return@awaitEachGesture
                                         var raw = Offset(start.x * w, start.y * h)
                                         var travel = 0f
@@ -274,17 +347,22 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                             travel += d.getDistance()
                                             if (travel > viewConfiguration.touchSlop) {
                                                 val cur = draft.controls.find { it.id == c.id } ?: return@trackPointer
-                                                update(
-                                                    cur.copy(
-                                                        x = snap(raw.x / w, stepX).coerceIn(0f, 1f - cur.w),
-                                                        y = snap(raw.y / h, stepY).coerceIn(0f, 1f - cur.h),
-                                                    ),
-                                                    key = "move:${c.id}",
-                                                )
+                                                // The dragged control snaps to the grid; the rest of the selection keeps its distance.
+                                                val dx = snap(raw.x / w, stepX) - cur.x
+                                                val dy = snap(raw.y / h, stepY) - cur.y
+                                                arrange("move") { Arrange.moveBy(it, moving, dx, dy) }
                                             }
                                         }
-                                        // Tapping an already-selected control opens its settings.
-                                        if (travel <= viewConfiguration.touchSlop && wasSelected) showProps = true
+                                        if (travel > viewConfiguration.touchSlop) {
+                                            primaryId = c.id
+                                        } else if (wasSelected && selectMany) {
+                                            // Select many: tapping a selected control takes it (and its group) out.
+                                            select(selection - mine, primaryId?.takeIf { it !in mine } ?: (selection - mine).firstOrNull())
+                                        } else if (wasSelected) {
+                                            primaryId = c.id
+                                            // Tapping a selected control again opens its settings (not while arranging).
+                                            if (!showArrange) showProps = true
+                                        }
                                     }
                                 },
                         )
@@ -292,8 +370,31 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                 }
             }
 
-            // Resize handle on the selected control's bottom-right corner.
-            selected?.let { c ->
+            // Dashed outline around each selected group, and the drag-to-select rectangle.
+            val groupsShown = selectedControls.filter { it.group != null }.groupBy { it.group }.values
+            val pad = with(density) { 5.dp.toPx() }
+            val dash = remember { PathEffect.dashPathEffect(floatArrayOf(18f, 12f)) }
+            Canvas(Modifier.fillMaxSize()) {
+                for (g in groupsShown) {
+                    val b = Arrange.bounds(g)
+                    drawRoundRect(
+                        accent,
+                        topLeft = Offset(b.left * w - pad, b.top * h - pad),
+                        size = Size(b.width * w + 2 * pad, b.height * h + 2 * pad),
+                        cornerRadius = CornerRadius(pad * 3),
+                        style = Stroke(width = 2.dp.toPx(), pathEffect = dash),
+                    )
+                }
+                marquee?.let { r ->
+                    val tl = Offset(r.left * w, r.top * h)
+                    val sz = Size(r.width * w, r.height * h)
+                    drawRect(accent.copy(alpha = 0.12f), tl, sz)
+                    drawRect(accent, tl, sz, style = Stroke(width = 1.5.dp.toPx(), pathEffect = dash))
+                }
+            }
+
+            // Resize handle on the bottom-right corner, when one control is selected.
+            primary?.takeIf { selection.size == 1 }?.let { c ->
                 val handlePx = with(density) { HANDLE.toPx() }
                 Box(
                     Modifier
@@ -337,15 +438,60 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                 )
             }
 
-            if (showProps && selected != null) {
+            if (showProps && primary != null) {
                 PropertiesPanel(
-                    c = selected,
+                    c = primary,
                     onChange = { update(it) },
                     onClose = { showProps = false },
-                    onDelete = { remove(selected.id) },
+                    onDelete = { val id = primary.id; arrange { cs -> cs.filterNot { it.id == id } } },
                     preview = { level, ms, scale -> vm.haptics.play(level, ms, scale) },
                     portrait = draft.portrait,
                     modifier = Modifier.align(if (draft.portrait) Alignment.BottomCenter else Alignment.CenterEnd),
+                )
+            }
+
+            if (showArrange) {
+                val units = Arrange.units(draft.controls, selection)
+                val info = if (selectedControls.isEmpty()) "" else {
+                    val b = Arrange.bounds(selectedControls)
+                    fun dpOf(px: Float) = with(density) { px.toDp().value.roundToInt() }
+                    (if (selectedControls.size > 1) "${selectedControls.size} selected · " else "") +
+                        "x ${dpOf(b.left * w)}  y ${dpOf(b.top * h)}  ·  ${dpOf(b.width * w)} × ${dpOf(b.height * h)} dp"
+                }
+                val ids = selection
+                ArrangePanel(
+                    units = units.size,
+                    controls = selectedControls.size,
+                    info = info,
+                    modelLabel = primary?.let { p -> p.displayLabel().ifBlank { typeName(p.type) } } ?: "",
+                    canGroup = units.size >= 2,
+                    canUngroup = selectedControls.any { it.group != null },
+                    fine = fineSteps,
+                    onFine = { fineSteps = it },
+                    actions = ArrangeActions(
+                        nudge = { dx, dy ->
+                            val (sx, sy) = if (fineSteps) dpX to dpY else stepX to stepY
+                            arrange("nudge") { Arrange.moveBy(it, ids, dx * sx, dy * sy) }
+                        },
+                        align = { edge -> arrange { Arrange.align(it, ids, edge) } },
+                        center = { across -> arrange { Arrange.center(it, ids, across) } },
+                        distribute = { across -> arrange { Arrange.distribute(it, ids, across) } },
+                        sameSize = { sw, sh -> primary?.let { p -> arrange { Arrange.matchSize(it, ids, p, sw, sh) } } },
+                        group = { arrange { Arrange.group(it, ids) } },
+                        ungroup = { arrange { Arrange.ungroup(it, ids) } },
+                        selectAll = { select(draft.controls.map { it.id }.toSet(), primaryId ?: draft.controls.firstOrNull()?.id) },
+                    ),
+                    onSwapSide = { arrangeFlipped = !arrangeFlipped },
+                    onClose = { showArrange = false },
+                    portrait = draft.portrait,
+                    modifier = Modifier.align(
+                        when {
+                            draft.portrait && arrangeFlipped -> Alignment.TopCenter
+                            draft.portrait -> Alignment.BottomCenter
+                            arrangeFlipped -> Alignment.CenterStart
+                            else -> Alignment.CenterEnd
+                        },
+                    ),
                 )
             }
         }

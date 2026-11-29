@@ -122,6 +122,21 @@ In the **editor**:
   to an 8 dp grid.
 - **Undo / Redo** (↶ ↷) step back and forward through every change: moves, resizes,
   settings, adds and deletes.
+- **Selecting several:** drag across the empty grid to select every control the
+  rectangle touches, or turn on **Select many** and tap controls to add or remove them.
+  Dragging any selected control moves the whole selection. **Duplicate** and **Delete**
+  work on the whole selection.
+- **Arrange** opens a panel beside the canvas (⇄ moves it to the other side):
+  - a pad that nudges the selection by one grid step, or by 1 dp (tap the middle to
+    switch). Hold an arrow to keep moving. The header shows position and size in dp.
+  - **Align:** left, center, right, top, middle, bottom. One control (or group) lines
+    up with the screen edge or middle; several line up with each other.
+  - **Center on screen** across or up–down, moving the selection as one block.
+  - **Space evenly** (three or more): equal gaps, keeping the outer ones in place.
+  - **Same size** as the control you tapped last: width, height or both.
+  - **Group / Ungroup:** grouped controls are selected, moved and aligned as one unit.
+    Tap a grouped control once to select the group, again to open that control's
+    settings. A dashed outline marks a selected group.
 - Tap a selected control again (or use **Settings**) to open its settings. Categories
   run down the left (Action, Mode, Zones, Lock points, Feel, Look...). Lists such as a
   stick's zones or lock points get their own side list, so you switch between them

@@ -94,7 +94,7 @@ private fun tabsFor(c: Control): List<Tab> = when (c.type) {
     ControlType.Gyro -> listOf(Tab.Gyro, Tab.Feel, Tab.Look)
 }
 
-private fun typeName(t: ControlType) = when (t) {
+internal fun typeName(t: ControlType) = when (t) {
     ControlType.Button -> "Button"
     ControlType.Stick -> "Stick"
     ControlType.DPad -> "D-pad"

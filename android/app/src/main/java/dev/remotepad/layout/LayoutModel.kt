@@ -121,6 +121,8 @@ data class Control(
     val gyroInvertY: Boolean = false,
     /** Gyro: left/right comes from tilting the phone like a steering wheel instead of turning it. */
     val gyroRoll: Boolean = false,
+    /** Editor only: controls sharing a group id are selected, moved and aligned together. */
+    val group: String? = null,
 )
 
 @Serializable
