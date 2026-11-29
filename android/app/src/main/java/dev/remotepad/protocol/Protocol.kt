@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  * Plain JVM code (no Android APIs) so it can be unit-tested on the PC.
  */
 object Protocol {
-    const val VERSION = 4
+    const val VERSION = 5
     const val DEFAULT_PORT = 47800
     const val MAX_FRAME_LEN = 1024
     const val UDP_HEADER_LEN = 2 + 8 + 8
@@ -41,6 +41,8 @@ object Protocol {
         const val REJECT = 0x83
         const val CHALLENGE = 0x84
         const val PAIRED = 0x85
+        const val RUMBLE = 0x86
+        const val ACTIVE_APP = 0x87
     }
 
     /** Wraps a message body in a TCP frame: `[u16 length][body]`. */
@@ -204,6 +206,10 @@ sealed interface ServerMsg {
     class Challenge(val serverId: ByteArray, val nonce: ByteArray) : ServerMsg
     /** Pairing worked: this phone's id and secret (encrypted). */
     class Paired(val deviceId: ByteArray, val secret: ByteArray) : ServerMsg
+    /** A game rumbles this phone's controller: motor strengths 0..255 (0, 0 = stop). */
+    data class Rumble(val strong: Int, val weak: Int) : ServerMsg
+    /** The app in front on the PC. */
+    data class ActiveApp(val name: String) : ServerMsg
 
     companion object {
         /** Decodes exactly one message body. Throws [ProtocolException] on bad input. */
@@ -229,6 +235,8 @@ sealed interface ServerMsg {
                     )
                     Protocol.ServerType.CHALLENGE -> Challenge(buf.bytes(16), buf.bytes(16))
                     Protocol.ServerType.PAIRED -> Paired(buf.bytes(16), buf.bytes(32))
+                    Protocol.ServerType.RUMBLE -> Rumble(buf.get().toInt() and 0xFF, buf.get().toInt() and 0xFF)
+                    Protocol.ServerType.ACTIVE_APP -> ActiveApp(buf.getStr())
                     else -> throw ProtocolException("unknown message type 0x%02x".format(type))
                 }
                 if (buf.hasRemaining()) throw ProtocolException("trailing bytes after message")

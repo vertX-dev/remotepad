@@ -4,13 +4,17 @@
 //! uinput works below the display server, so this works the same on X11 and
 //! Wayland, and in games that read raw input.
 
-use super::{InputBackend, VirtualPad, type_with_us_layout};
+use super::{InputBackend, RumbleSink, VirtualPad, type_with_us_layout};
 use anyhow::{Context, Result};
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AbsInfo, AbsoluteAxisCode, AbsoluteAxisEvent, AttributeSet, BusType, InputEvent, InputId,
-    KeyCode, KeyEvent, RelativeAxisCode, RelativeAxisEvent, UinputAbsSetup,
+    AbsInfo, AbsoluteAxisCode, AbsoluteAxisEvent, AttributeSet, BusType, EventSummary, FFEffectCode,
+    FFEffectKind, InputEvent, InputId, KeyCode, KeyEvent, RelativeAxisCode, RelativeAxisEvent,
+    UInputCode, UinputAbsSetup,
 };
+use std::collections::HashMap;
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
 use remotepad_protocol::{GamepadState, MouseButton, SCROLL_UNITS_PER_NOTCH, pad};
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -238,8 +242,9 @@ impl InputBackend for Uinput {
         Ok(())
     }
 
-    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>> {
+    fn create_pad(&mut self, rumble: RumbleSink) -> Result<Box<dyn VirtualPad>> {
         let buttons: AttributeSet<KeyCode> = PAD_BUTTONS.iter().map(|(_, k)| *k).collect();
+        let ff: AttributeSet<FFEffectCode> = [FFEffectCode::FF_RUMBLE].into_iter().collect();
         let axis = |code, min, max, fuzz, flat| {
             UinputAbsSetup::new(code, AbsInfo::new(0, min, max, fuzz, flat, 0))
         };
@@ -255,11 +260,23 @@ impl InputBackend for Uinput {
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_RZ, 0, 255, 0, 0))?
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_HAT0X, -1, 1, 0, 0))?
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_HAT0Y, -1, 1, 0, 0))?
+            .with_ff(&ff)?
+            .with_ff_effects_max(MAX_EFFECTS as u32)
             .build()
             .context("couldn't create the virtual controller")?;
+        // Polled for force feedback; never block the input thread on it.
+        unsafe {
+            let fd = dev.as_raw_fd();
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
         Ok(Box::new(UinputPad {
             dev,
             last: GamepadState::NEUTRAL,
+            rumble,
+            effects: HashMap::new(),
+            playing: HashMap::new(),
+            sent: (0, 0),
         }))
     }
 
@@ -278,9 +295,19 @@ impl InputBackend for Uinput {
     }
 }
 
+/// Force-feedback effects a game may upload at once.
+const MAX_EFFECTS: i16 = 16;
+
 struct UinputPad {
     dev: VirtualDevice,
     last: GamepadState,
+    rumble: RumbleSink,
+    /// Uploaded rumble effects: id → (strong, weak, length).
+    effects: HashMap<i16, (u8, u8, Duration)>,
+    /// Effects playing now, and when they end (None = until stopped).
+    playing: HashMap<i16, Option<Instant>>,
+    /// Last strength reported, to only report changes.
+    sent: (u8, u8),
 }
 
 /// Axis values as Linux reports them: sticks have +y = down (the protocol
@@ -318,6 +345,69 @@ impl VirtualPad for UinputPad {
             self.dev.emit(&events)?;
         }
         Ok(())
+    }
+
+    /// Handles games uploading, playing and stopping rumble effects, and
+    /// reports the combined strength when it changes.
+    fn poll(&mut self) {
+        let events: Vec<InputEvent> = match self.dev.fetch_events() {
+            Ok(events) => events.collect(),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Vec::new(),
+            Err(e) => {
+                log::debug!("controller events: {e}");
+                Vec::new()
+            }
+        };
+        let now = Instant::now();
+        for event in events {
+            match event.destructure() {
+                EventSummary::UInput(ev, UInputCode::UI_FF_UPLOAD, _) => {
+                    let Ok(mut upload) = self.dev.process_ff_upload(ev) else { continue };
+                    let mut id = upload.effect_id();
+                    if id < 0 {
+                        // A new effect: give it the lowest free slot.
+                        id = (0..MAX_EFFECTS).find(|i| !self.effects.contains_key(i)).unwrap_or(0);
+                        upload.set_effect_id(id);
+                    }
+                    let effect = upload.effect();
+                    let (strong, weak) = match effect.kind {
+                        FFEffectKind::Rumble { strong_magnitude, weak_magnitude } => {
+                            ((strong_magnitude >> 8) as u8, (weak_magnitude >> 8) as u8)
+                        }
+                        _ => (0, 0), // other effect types: accept, but they don't rumble
+                    };
+                    self.effects.insert(id, (strong, weak, Duration::from_millis(effect.replay.length.into())));
+                    upload.set_retval(0);
+                }
+                EventSummary::UInput(ev, UInputCode::UI_FF_ERASE, _) => {
+                    let Ok(mut erase) = self.dev.process_ff_erase(ev) else { continue };
+                    let id = erase.effect_id() as i16;
+                    self.effects.remove(&id);
+                    self.playing.remove(&id);
+                    erase.set_retval(0);
+                }
+                EventSummary::ForceFeedback(_, code, value) if (code.0 as i16) < MAX_EFFECTS => {
+                    let id = code.0 as i16;
+                    if value > 0 {
+                        let length = self.effects.get(&id).map(|e| e.2).unwrap_or_default();
+                        self.playing.insert(id, (!length.is_zero()).then(|| now + length));
+                    } else {
+                        self.playing.remove(&id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.playing.retain(|_, until| until.is_none_or(|u| now < u));
+        let strength = self
+            .playing
+            .keys()
+            .filter_map(|id| self.effects.get(id))
+            .fold((0u8, 0u8), |(s, w), e| (s.max(e.0), w.max(e.1)));
+        if strength != self.sent {
+            self.sent = strength;
+            (self.rumble)(strength.0, strength.1);
+        }
     }
 }
 

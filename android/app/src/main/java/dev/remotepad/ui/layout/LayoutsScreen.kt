@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +50,8 @@ fun LayoutsScreen(vm: AppViewModel) {
     var newMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Layout?>(null) }
     var deleting by remember { mutableStateOf<Layout?>(null) }
+    var editingApps by remember { mutableStateOf<Layout?>(null) }
+    val activeApp by vm.activeApp.collectAsState()
     var message by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -108,6 +112,7 @@ fun LayoutsScreen(vm: AppViewModel) {
                         message = "Copied “${layout.name}” to the clipboard. Paste it anywhere to share; Import adds it back."
                     },
                     onDelete = { deleting = layout },
+                    onApps = { editingApps = layout },
                 )
             }
         }
@@ -128,6 +133,17 @@ fun LayoutsScreen(vm: AppViewModel) {
                 ) { Text("Rename") }
             },
             dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
+        )
+    }
+    editingApps?.let { layout ->
+        AppsDialog(
+            layout = layout,
+            activeApp = activeApp,
+            onDismiss = { editingApps = null },
+            onSave = { apps ->
+                vm.setLayoutApps(layout.id, apps)
+                editingApps = null
+            },
         )
     }
     deleting?.let { layout ->
@@ -152,6 +168,7 @@ private fun LayoutCard(
     onDuplicate: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onApps: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
@@ -161,6 +178,7 @@ private fun LayoutCard(
                 buildString {
                     append("${layout.controls.size} controls")
                     if (layout.usesGamepad()) append(" · uses a controller")
+                    if (layout.apps.isNotEmpty()) append(" · opens for ${layout.apps.joinToString(", ")}")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -174,6 +192,7 @@ private fun LayoutCard(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                         DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; onDuplicate() })
+                        DropdownMenuItem(text = { Text("Auto-open for apps…") }, onClick = { menu = false; onApps() })
                         DropdownMenuItem(text = { Text("Copy to clipboard (share)") }, onClick = { menu = false; onShare() })
                         DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
                     }
@@ -181,4 +200,45 @@ private fun LayoutCard(
             }
         }
     }
+}
+
+/** Which PC apps open this layout by themselves. */
+@Composable
+private fun AppsDialog(layout: Layout, activeApp: String?, onDismiss: () -> Unit, onSave: (List<String>) -> Unit) {
+    var apps by remember(layout.id) { mutableStateOf(layout.apps) }
+    var typed by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open “${layout.name}” for") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "When an app whose name contains one of these comes to the front on the PC, this layout " +
+                        "opens. Needs “Switch layouts by app” in Settings → General.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (activeApp != null) {
+                    OutlinedButton({ if (activeApp !in apps) apps = apps + activeApp }) { Text("Add “$activeApp” (in front now)") }
+                } else {
+                    Text("Connect to see which app is in front on the PC.", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(typed, { typed = it }, label = { Text("App name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton({
+                        if (typed.isNotBlank()) apps = apps + typed.trim()
+                        typed = ""
+                    }) { Text("Add") }
+                }
+                for (app in apps) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(app, Modifier.weight(1f))
+                        TextButton({ apps = apps - app }) { Text("Remove") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ onSave(apps) }) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
 }

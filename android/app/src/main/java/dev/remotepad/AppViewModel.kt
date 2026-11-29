@@ -14,6 +14,7 @@ import dev.remotepad.gamepad.GamepadController
 import dev.remotepad.layout.ControlSink
 import dev.remotepad.layout.Layout
 import dev.remotepad.layout.LayoutStore
+import dev.remotepad.layout.rebind
 import dev.remotepad.layout.remapKey
 import dev.remotepad.ui.Haptics
 import dev.remotepad.protocol.MouseButton
@@ -126,10 +127,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var vibrationEnabled by mutableStateOf(haptics.enabled)
         private set
 
+    var rumbleEnabled by mutableStateOf(prefs.getBoolean("rumble", true))
+        private set
+    var autoLayouts by mutableStateOf(prefs.getBoolean("autoLayouts", true))
+        private set
+
+    fun changeRumble(on: Boolean) {
+        rumbleEnabled = on
+        prefs.edit { putBoolean("rumble", on) }
+        if (!on) haptics.rumble(0f)
+    }
+
+    fun changeAutoLayouts(on: Boolean) {
+        autoLayouts = on
+        prefs.edit { putBoolean("autoLayouts", on) }
+    }
+
+    /** The app in front on the PC (null when not connected). */
+    val activeApp: StateFlow<String?> = client.activeApp
+
+    /** The first layout whose app list matches [app] (substring, any case). */
+    fun layoutForApp(app: String): Layout? = layouts.firstOrNull { l ->
+        l.apps.any { it.isNotBlank() && app.contains(it.trim(), ignoreCase = true) }
+    }
+
+    fun setLayoutApps(id: String, apps: List<String>) {
+        layouts.find { it.id == id }?.let { saveLayout(it.copy(apps = apps.map(String::trim).filter(String::isNotEmpty).distinct())) }
+    }
+
     fun changeVibration(on: Boolean) {
         vibrationEnabled = on
         haptics.enabled = on
         prefs.edit { putBoolean("vibration", on) }
+    }
+
+    /** Sets the keys of every control named [name] in the layouts with ids in [layoutIds]. */
+    fun rebind(name: String, usages: List<Int>, layoutIds: Set<String>) {
+        layouts = layouts.map { if (it.id in layoutIds) it.rebind(name, usages) else it }
+        persistLayouts()
     }
 
     /** Replaces key [from] with [to] in the layouts with ids in [layoutIds]. */
@@ -180,6 +215,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     keyboard.reset()
                 }
                 updateDiscovery()
+            }
+        }
+        // Game rumble → the phone's vibrator.
+        client.onRumble = { strong, weak ->
+            if (rumbleEnabled || (strong == 0 && weak == 0)) haptics.rumble(maxOf(strong, weak) / 255f)
+        }
+        // Open the matching layout when the app in front on the PC changes.
+        viewModelScope.launch {
+            activeApp.collect { app ->
+                if (app == null || !autoLayouts || settingsOpen) return@collect
+                val match = layoutForApp(app) ?: return@collect
+                if (screen != Screen.LayoutEdit && !(screen == Screen.LayoutPlay && currentLayout?.id == match.id)) {
+                    openLayout(match.id)
+                }
             }
         }
         // Forget PCs that stopped answering.

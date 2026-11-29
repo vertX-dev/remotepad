@@ -151,7 +151,7 @@ mod tests {
         );
         assert_eq!(
             uri,
-            "remotepad://pair?v=4&c=ABCDEFGHJKLMNPQR&s=abababababababababababababababab&p=47800\
+            "remotepad://pair?v=5&c=ABCDEFGHJKLMNPQR&s=abababababababababababababababab&p=47800\
              &h=192.168.0.5,10.0.0.2&n=my%20pc%26co"
         );
         let qr = terminal_qr(&uri).unwrap();

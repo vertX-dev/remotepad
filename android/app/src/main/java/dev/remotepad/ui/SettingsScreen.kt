@@ -44,6 +44,11 @@ import dev.remotepad.AppViewModel
 import dev.remotepad.layout.KeyNames
 import dev.remotepad.layout.KeyUse
 import dev.remotepad.layout.keyUses
+import dev.remotepad.layout.namedBindings
+import dev.remotepad.ui.layout.KeyComboPicker
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import dev.remotepad.protocol.Protocol
 import dev.remotepad.touchpad.TouchpadSettings
 import dev.remotepad.ui.layout.KeyPicker
@@ -108,6 +113,13 @@ private fun GeneralTab(vm: AppViewModel) {
     ) {
         SwitchRow("Connect automatically", "When the last-used PC is found on the network", vm.autoConnect, vm::changeAutoConnect)
         SwitchRow("Vibration", "Lets layout controls vibrate (each control sets its own strength)", vm.vibrationEnabled, vm::changeVibration)
+        SwitchRow("Rumble from games", "When a game vibrates the controller, the phone vibrates", vm.rumbleEnabled, vm::changeRumble)
+        SwitchRow(
+            "Switch layouts by app",
+            "Open a layout when its app comes to the front on the PC (set apps per layout under Layouts → More)",
+            vm.autoLayouts,
+            vm::changeAutoLayouts,
+        )
         HorizontalDivider()
         Text(
             "RemotePad · protocol ${Protocol.VERSION}",
@@ -117,9 +129,108 @@ private fun GeneralTab(vm: AppViewModel) {
     }
 }
 
-/** Every key the layouts send; change one to change it everywhere it's used. */
+/** Keybinds: by action name, or by key. */
 @Composable
 private fun KeybindsTab(vm: AppViewModel) {
+    var byAction by rememberSaveable { mutableStateOf(true) }
+    Column {
+        SingleChoiceSegmentedButtonRow(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).fillMaxWidth()) {
+            SegmentedButton(selected = byAction, onClick = { byAction = true }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("By action") }
+            SegmentedButton(selected = !byAction, onClick = { byAction = false }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("By key") }
+        }
+        if (byAction) ActionBinds(vm) else KeyBinds(vm)
+    }
+}
+
+/** Named buttons and stick zones; changing one changes every control with that name. */
+@Composable
+private fun ActionBinds(vm: AppViewModel) {
+    val named = namedBindings(vm.layouts)
+    var editing by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Text(
+            "Actions you named in the layout editor (Action tab, or a stick zone's Key tab). Everything " +
+                "with the same name changes together.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 12.dp),
+        )
+        if (named.isEmpty()) {
+            Text("No named actions yet. Give a button or stick zone an action name, e.g. Jump.")
+            return@Column
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(named.entries.toList(), key = { it.key }) { (name, bindings) ->
+                val combos = bindings.map { it.usages }.distinct()
+                Card(Modifier.fillMaxWidth().clickable { editing = name }) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                bindings.map { it.layoutName }.distinct().joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        KeyCap(if (combos.size == 1) KeyNames.comboLabel(combos[0]).ifEmpty { "–" } else "mixed")
+                        TextButton({ editing = name }) { Text("Change") }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+    editing?.let { name ->
+        val bindings = named[name].orEmpty()
+        RebindDialog(
+            name = name,
+            current = bindings.map { it.usages }.distinct().singleOrNull().orEmpty(),
+            layouts = bindings.map { it.layoutId to it.layoutName }.distinct(),
+            onDismiss = { editing = null },
+            onApply = { usages, ids ->
+                vm.rebind(name, usages, ids)
+                editing = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun RebindDialog(
+    name: String,
+    current: List<Int>,
+    layouts: List<Pair<String, String>>,
+    onDismiss: () -> Unit,
+    onApply: (List<Int>, Set<String>) -> Unit,
+) {
+    var usages by remember { mutableStateOf(current) }
+    var chosen by remember { mutableStateOf(layouts.map { it.first }.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Keys for “$name”") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                KeyComboPicker(usages) { usages = it }
+                HorizontalDivider()
+                Text("In these layouts", style = MaterialTheme.typography.labelLarge)
+                for ((id, layoutName) in layouts) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = id in chosen, onCheckedChange = { on -> chosen = if (on) chosen + id else chosen - id })
+                        Text(layoutName)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({ onApply(usages, chosen) }, enabled = usages.isNotEmpty() && chosen.isNotEmpty()) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Every key the layouts send; change one to change it everywhere it's used. */
+@Composable
+private fun KeyBinds(vm: AppViewModel) {
     val uses = keyUses(vm.layouts)
     var remapping by remember { mutableStateOf<Int?>(null) }
 

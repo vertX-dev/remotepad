@@ -61,6 +61,11 @@ struct Creds {
 enum Cmd {
     /// Broadcast a discovery query and list the servers that answer.
     Discover,
+    /// Plug in a controller and print what the server sends (rumble, active app).
+    Listen {
+        #[arg(long, default_value_t = 10.0)]
+        seconds: f64,
+    },
     /// Pair with the code the server shows (saves credentials to --creds).
     Pair { code: String },
     /// Move the mouse in a circle, over UDP at 125 Hz.
@@ -331,6 +336,29 @@ async fn main() -> Result<()> {
 
     match args.cmd {
         Cmd::Discover | Cmd::Pair { .. } => unreachable!(),
+        Cmd::Listen { seconds } => {
+            // A neutral state plugs in this session's controller.
+            c.udp(ClientMsg::Gamepad(GamepadState::NEUTRAL)).await?;
+            println!("listening for {seconds} s");
+            let end = Instant::now() + Duration::from_secs_f64(seconds);
+            let mut last_beat = Instant::now();
+            while Instant::now() < end {
+                if last_beat.elapsed() >= Duration::from_millis(HEARTBEAT_INTERVAL_MS) {
+                    c.heartbeat().await?;
+                    c.udp(ClientMsg::Gamepad(GamepadState::NEUTRAL)).await?; // keep the controller alive
+                    last_beat = Instant::now();
+                }
+                match tokio::time::timeout(Duration::from_millis(100), read_frame(&mut c.rd)).await {
+                    Ok(Ok(Some(body))) => match ServerMsg::decode(&c.rx.open(&body)?)? {
+                        ServerMsg::Pong { .. } => {}
+                        other => println!("server: {other:?}"),
+                    },
+                    Ok(Ok(None)) => bail!("server closed the connection"),
+                    Ok(Err(e)) => return Err(e.into()),
+                    Err(_) => {}
+                }
+            }
+        }
         Cmd::Circle { radius, seconds } => {
             let hz = 125.0;
             let steps = (seconds * hz) as u32;

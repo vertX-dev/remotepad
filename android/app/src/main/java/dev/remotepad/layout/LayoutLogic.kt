@@ -143,6 +143,7 @@ fun Layout.usesGamepad(): Boolean = controls.any { c ->
         ControlType.DPad -> c.dpad == DPadMode.Gamepad
         ControlType.Button -> c.action is ButtonAction.Pad || c.action is ButtonAction.Trigger
         ControlType.Trigger -> true
+        ControlType.Gyro -> c.gyroTarget != GyroTarget.Mouse
         ControlType.Touchpad -> false
     }
 }
@@ -173,6 +174,7 @@ fun Control.displayLabel(): String = label.ifBlank {
         ControlType.DPad -> ""
         ControlType.Touchpad -> "Touchpad"
         ControlType.Trigger -> if (leftTrigger) "LT" else "RT"
+        ControlType.Gyro -> "Gyro"
     }
 }
 

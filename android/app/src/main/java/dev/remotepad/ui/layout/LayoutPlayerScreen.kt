@@ -111,7 +111,7 @@ fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.
                 }
                 for (c in layout.controls) {
                     key(c.id) {
-                        AtControl(c) { ControlBody(c, vm.controlSink, vm.settings, vm.haptics::play) }
+                        AtControl(c) { ControlBody(c, vm.controlSink, vm.settings) { level, ms, scale -> vm.haptics.play(level, ms, scale) } }
                     }
                 }
             }

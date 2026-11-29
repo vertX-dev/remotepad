@@ -57,6 +57,8 @@ import dev.remotepad.layout.Control
 import dev.remotepad.layout.ControlType
 import dev.remotepad.layout.DPadMode
 import dev.remotepad.layout.DirKeys
+import dev.remotepad.layout.GyroActivation
+import dev.remotepad.layout.GyroTarget
 import dev.remotepad.layout.KeyNames
 import dev.remotepad.layout.LockPoint
 import dev.remotepad.layout.PAD_NAMES
@@ -79,7 +81,7 @@ import kotlin.math.roundToInt
 /** A category in a control's settings. */
 private enum class Tab(val label: String) {
     Action("Action"), Mode("Mode"), DPadKeys("Keys"), Zones("Zones"), Locks("Lock points"),
-    Trigger("Trigger"), Feel("Feel"), Look("Look"), About("About"),
+    Trigger("Trigger"), Gyro("Gyro"), Feel("Feel"), Look("Look"), About("About"),
 }
 
 private fun tabsFor(c: Control): List<Tab> = when (c.type) {
@@ -88,6 +90,7 @@ private fun tabsFor(c: Control): List<Tab> = when (c.type) {
     ControlType.DPad -> listOfNotNull(Tab.Mode, Tab.DPadKeys.takeIf { c.dpad == DPadMode.Custom }, Tab.Feel, Tab.Look)
     ControlType.Trigger -> listOf(Tab.Trigger, Tab.Feel, Tab.Look)
     ControlType.Touchpad -> listOf(Tab.About, Tab.Feel, Tab.Look)
+    ControlType.Gyro -> listOf(Tab.Gyro, Tab.Feel, Tab.Look)
 }
 
 private fun typeName(t: ControlType) = when (t) {
@@ -96,6 +99,7 @@ private fun typeName(t: ControlType) = when (t) {
     ControlType.DPad -> "D-pad"
     ControlType.Touchpad -> "Touchpad area"
     ControlType.Trigger -> "Analog trigger"
+    ControlType.Gyro -> "Gyro aim"
 }
 
 /**
@@ -109,7 +113,7 @@ fun PropertiesPanel(
     onChange: (Control) -> Unit,
     onClose: () -> Unit,
     onDelete: () -> Unit,
-    preview: (Vibration) -> Unit,
+    preview: Vibrate,
     modifier: Modifier = Modifier,
 ) {
     val tabs = tabsFor(c)
@@ -154,6 +158,7 @@ fun PropertiesPanel(
                         Tab.Zones -> ZonesTab(c, onChange)
                         Tab.Locks -> LocksTab(c, onChange)
                         Tab.Trigger -> Scrolling { TriggerTab(c, onChange) }
+                        Tab.Gyro -> Scrolling { GyroTab(c, onChange) }
                         Tab.Feel -> Scrolling { FeelTab(c, onChange, preview) }
                         Tab.Look -> Scrolling { LookTab(c, onChange) }
                         Tab.About -> Scrolling {
@@ -270,7 +275,7 @@ private val MOD_ORDER = listOf(Keys.LEFT_CTRL, Keys.LEFT_SHIFT, Keys.LEFT_ALT, K
 /** A key plus optional held modifiers. The last usage is the main key. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyComboPicker(usages: List<Int>, onChange: (List<Int>) -> Unit) {
+fun KeyComboPicker(usages: List<Int>, onChange: (List<Int>) -> Unit) {
     val main = usages.lastOrNull()
     val mods = usages.dropLast(1)
     Text("Sends: " + if (usages.isEmpty()) "nothing yet" else KeyNames.comboLabel(usages), style = MaterialTheme.typography.bodyLarge)
@@ -322,8 +327,10 @@ private fun ButtonActionTab(c: Control, onChange: (Control) -> Unit) {
     }
     HorizontalDivider()
     when (val a = c.action) {
-        is ButtonAction.Keys, ButtonAction.None ->
+        is ButtonAction.Keys, ButtonAction.None -> {
+            ActionNameField(c.name) { onChange(c.copy(name = it)) }
             KeyComboPicker((a as? ButtonAction.Keys)?.usages.orEmpty()) { onChange(c.copy(action = ButtonAction.Keys(it))) }
+        }
         is ButtonAction.Mouse ->
             Chips(MouseButton.entries.map { it.name to it.wire }, a.button) { onChange(c.copy(action = ButtonAction.Mouse(it))) }
         is ButtonAction.Pad, is ButtonAction.Trigger -> {
@@ -450,6 +457,7 @@ private fun ZonesTab(c: Control, onChange: (Control) -> Unit) {
                 Tab(selected = sub == 1, onClick = { sub = 1 }, text = { Text("Area") })
             }
             if (sub == 0) {
+                ActionNameField(z.name) { set(z.copy(name = it)) }
                 KeyComboPicker(z.usages) { set(z.copy(usages = it)) }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -641,14 +649,23 @@ private fun TriggerTab(c: Control, onChange: (Control) -> Unit) {
 }
 
 @Composable
-private fun FeelTab(c: Control, onChange: (Control) -> Unit, preview: (Vibration) -> Unit) {
+private fun FeelTab(c: Control, onChange: (Control) -> Unit, preview: Vibrate) {
     Section("Vibration")
     Chips(
         listOf("Off" to Vibration.Off, "Light" to Vibration.Light, "Medium" to Vibration.Medium, "Strong" to Vibration.Strong),
         c.vibration,
     ) {
         onChange(c.copy(vibration = it))
-        preview(it)
+        preview(it, c.vibrationMs, 1f)
+    }
+    if (c.vibration != Vibration.Off) {
+        Text("Length: " + if (c.vibrationMs == 0) "short click" else "${c.vibrationMs} ms")
+        Slider(
+            value = c.vibrationMs.toFloat(),
+            onValueChange = { v -> onChange(c.copy(vibrationMs = if (v < 15f) 0 else (v / 10f).roundToInt() * 10)) },
+            onValueChangeFinished = { preview(c.vibration, c.vibrationMs, 1f) },
+            valueRange = 0f..300f,
+        )
     }
     Hint(
         when (c.type) {
@@ -657,6 +674,7 @@ private fun FeelTab(c: Control, onChange: (Control) -> Unit, preview: (Vibration
             ControlType.DPad -> "Vibrates when the direction changes."
             ControlType.Trigger -> "Vibrates when touched, and again on reaching a full press."
             ControlType.Touchpad -> "Vibrates on taps (clicks)."
+            ControlType.Gyro -> "Vibrates when you touch it."
         },
     )
     if (c.type == ControlType.Button) {
@@ -665,7 +683,19 @@ private fun FeelTab(c: Control, onChange: (Control) -> Unit, preview: (Vibration
             Switch(checked = c.vibrateOnRelease, onCheckedChange = { onChange(c.copy(vibrateOnRelease = it)) })
         }
     }
-    OutlinedButton({ preview(c.vibration) }, enabled = c.vibration != Vibration.Off) { Text("Try it") }
+    if (c.type == ControlType.Trigger && c.vibration != Vibration.Off) {
+        HorizontalDivider()
+        Section("Pulses while pressing")
+        Text(if (c.triggerSteps == 0) "Off" else "${c.triggerSteps} steps")
+        Slider(
+            value = c.triggerSteps.toFloat(),
+            onValueChange = { onChange(c.copy(triggerSteps = it.roundToInt())) },
+            valueRange = 0f..10f,
+            steps = 9,
+        )
+        Hint("A pulse each time the trigger passes another step, stronger the harder it's pressed.")
+    }
+    OutlinedButton({ preview(c.vibration, c.vibrationMs, 1f) }, enabled = c.vibration != Vibration.Off) { Text("Try it") }
     Hint("Settings → General has a switch for all vibration.")
 }
 
@@ -687,4 +717,48 @@ private fun LookTab(c: Control, onChange: (Control) -> Unit) {
     if (c.type == ControlType.Stick || c.type == ControlType.Trigger) {
         Hint("Drag the corner handle in the editor to change its size.")
     }
+}
+
+/** Action name: what Settings → Keybinds lists this key under. */
+@Composable
+private fun ActionNameField(name: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = name,
+        onValueChange = onChange,
+        label = { Text("Action name (optional)") },
+        placeholder = { Text("e.g. Jump, Reload") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Hint("Named keys are listed in Settings → Keybinds. Everything with the same name, in any layout, changes together.")
+}
+
+@Composable
+private fun GyroTab(c: Control, onChange: (Control) -> Unit) {
+    Section("Tilting the phone moves")
+    Chips(
+        listOf("Mouse" to GyroTarget.Mouse, "Controller right stick" to GyroTarget.RightStick, "Controller left stick" to GyroTarget.LeftStick),
+        c.gyroTarget,
+    ) { onChange(c.copy(gyroTarget = it)) }
+    Section("On")
+    Chips(
+        listOf("While held" to GyroActivation.Hold, "Tap on / off" to GyroActivation.Toggle, "Always" to GyroActivation.Always),
+        c.gyroActivation,
+    ) { onChange(c.copy(gyroActivation = it)) }
+    Text("Speed: %.1f×".format(c.gyroSpeed))
+    Slider(value = c.gyroSpeed, onValueChange = { onChange(c.copy(gyroSpeed = it)) }, valueRange = 0.2f..4f)
+    Section("Left / right comes from")
+    Chips(listOf("Turning the phone" to false, "Tilting like a wheel" to true), c.gyroRoll) { onChange(c.copy(gyroRoll = it)) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Invert left / right", Modifier.weight(1f))
+        Switch(checked = c.gyroInvertX, onCheckedChange = { onChange(c.copy(gyroInvertX = it)) })
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Invert up / down", Modifier.weight(1f))
+        Switch(checked = c.gyroInvertY, onCheckedChange = { onChange(c.copy(gyroInvertY = it)) })
+    }
+    Hint(
+        if (c.gyroTarget == GyroTarget.Mouse) "The mouse moves as you turn; stop turning and it stops."
+        else "The stick leans further the faster you turn, and centers when you stop.",
+    )
 }

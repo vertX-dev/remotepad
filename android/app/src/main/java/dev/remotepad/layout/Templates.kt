@@ -26,7 +26,8 @@ object Templates {
         x: Float, y: Float, w: Float, h: Float,
         round: Boolean = false,
         toggle: Boolean = false,
-    ) = Control(type = ControlType.Button, x = x, y = y, w = w, h = h, label = label, action = action, round = round, toggle = toggle)
+        name: String = "",
+    ) = Control(type = ControlType.Button, x = x, y = y, w = w, h = h, label = label, action = action, round = round, toggle = toggle, name = name)
 
     /** A round button of diameter [size] (fraction of height) centered at ([cx], [cy]). */
     private fun roundButton(label: String, action: ButtonAction, cx: Float, cy: Float, size: Float): Control {
@@ -72,21 +73,23 @@ object Templates {
 
     fun shooter(): Layout {
         val top = listOf(
-            "Esc" to Keys.ESC, "Tab" to Keys.TAB, "1" to Keys.DIGIT_1, "2" to Keys.DIGIT_1 + 1,
-            "3" to Keys.DIGIT_1 + 2, "Q" to Keys.A + ('Q' - 'A'), "E" to Keys.A + ('E' - 'A'),
-            "R" to Keys.A + ('R' - 'A'), "F" to Keys.A + ('F' - 'A'), "G" to Keys.A + ('G' - 'A'),
-        ).mapIndexed { i, (label, usage) ->
-            button(label, keys(usage), 0.02f + i * 0.085f, 0.02f, 0.075f, 0.12f)
+            Triple("Esc", Keys.ESC, "Menu"), Triple("Tab", Keys.TAB, "Scoreboard"),
+            Triple("1", Keys.DIGIT_1, "Weapon 1"), Triple("2", Keys.DIGIT_1 + 1, "Weapon 2"),
+            Triple("3", Keys.DIGIT_1 + 2, "Weapon 3"), Triple("Q", Keys.A + ('Q' - 'A'), "Ability"),
+            Triple("E", Keys.A + ('E' - 'A'), "Use"), Triple("R", Keys.A + ('R' - 'A'), "Reload"),
+            Triple("F", Keys.A + ('F' - 'A'), "Melee"), Triple("G", Keys.A + ('G' - 'A'), "Grenade"),
+        ).mapIndexed { i, (label, usage, name) ->
+            button(label, keys(usage), 0.02f + i * 0.085f, 0.02f, 0.075f, 0.12f, name = name)
         }
         return Layout(
             name = "Shooter (WASD + mouse)",
             controls = top + listOf(
                 button("⌨", ButtonAction.OpenKeyboard, 0.87f, 0.02f, 0.11f, 0.12f),
-                button("Sprint", keys(Keys.LEFT_SHIFT), 0.02f, 0.18f, 0.14f, 0.14f),
-                button("Crouch", keys(Keys.LEFT_CTRL), 0.18f, 0.18f, 0.14f, 0.14f, toggle = true),
+                button("Sprint", keys(Keys.LEFT_SHIFT), 0.02f, 0.18f, 0.14f, 0.14f, name = "Sprint"),
+                button("Crouch", keys(Keys.LEFT_CTRL), 0.18f, 0.18f, 0.14f, 0.14f, toggle = true, name = "Crouch"),
                 Control(type = ControlType.Stick, stick = StickMode.Wasd, x = 0.02f, y = 0.36f, w = 0.32f, h = 0.62f, label = "Move (WASD)"),
                 Control(type = ControlType.Touchpad, x = 0.40f, y = 0.18f, w = 0.58f, h = 0.50f, label = "Look (mouse)"),
-                button("Jump", keys(Keys.SPACE), 0.40f, 0.72f, 0.17f, 0.26f),
+                button("Jump", keys(Keys.SPACE), 0.40f, 0.72f, 0.17f, 0.26f, name = "Jump"),
                 button("Aim", mouse(MouseButton.Right), 0.60f, 0.72f, 0.17f, 0.26f),
                 button("Fire", mouse(MouseButton.Left), 0.80f, 0.72f, 0.18f, 0.26f),
             ),

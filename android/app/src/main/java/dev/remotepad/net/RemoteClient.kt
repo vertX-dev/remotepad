@@ -51,6 +51,14 @@ class RemoteClient(private val scope: CoroutineScope) {
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
+    /** The app in front on the PC, as last reported (null when not connected). */
+    private val _activeApp = MutableStateFlow<String?>(null)
+    val activeApp: StateFlow<String?> = _activeApp.asStateFlow()
+
+    /** Called (on an IO thread) when a game rumbles the controller: strong, weak 0..255. */
+    @Volatile
+    var onRumble: (Int, Int) -> Unit = { _, _ -> }
+
     /** How to authenticate. */
     sealed interface Auth {
         /** A paired phone. Connecting fails if the server's id isn't [serverId]. */
@@ -126,6 +134,8 @@ class RemoteClient(private val scope: CoroutineScope) {
         conn.job.cancel()
         conn.close()
         _state.value = ConnectionState.Disconnected()
+        _activeApp.value = null
+        onRumble(0, 0)
     }
 
     fun move(dx: Int, dy: Int) {
@@ -289,6 +299,11 @@ class RemoteClient(private val scope: CoroutineScope) {
             failOnError(conn) {
                 while (isActive) {
                     val msg = ServerMsg.decode(conn.rx.open(conn.input.readFrame()))
+                    when (msg) {
+                        is ServerMsg.Rumble -> onRumble(msg.strong, msg.weak)
+                        is ServerMsg.ActiveApp -> _activeApp.value = msg.name
+                        else -> {}
+                    }
                     if (msg is ServerMsg.Pong) {
                         val sent = pingSentAt.remove(msg.nonce) ?: continue
                         val rtt = (System.nanoTime() - sent) / 1_000_000.0
@@ -314,6 +329,8 @@ class RemoteClient(private val scope: CoroutineScope) {
                 connection = null
                 conn.job.cancel()
                 conn.close()
+                _activeApp.value = null
+                onRumble(0, 0)
                 _state.value = ConnectionState.Disconnected(
                     when (e) {
                         is SocketTimeoutException -> "Lost the connection to the PC"

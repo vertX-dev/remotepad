@@ -2,6 +2,7 @@
 //! mouse, keyboard and game controllers (uinput on Linux, SendInput and
 //! ViGEm on Windows).
 
+mod active_app;
 mod autostart;
 mod input;
 mod pairing;
@@ -184,7 +185,8 @@ async fn run(args: RunArgs, dir: PathBuf) -> Result<()> {
     let store = Store::open(dir)?;
     let backend = input::create_backend(args.dry_run)?;
     let backend_desc = backend.describe();
-    let input_thread = InputThread::spawn(backend);
+    let (rumble_tx, mut rumble) = unbounded_channel();
+    let input_thread = InputThread::spawn(backend, rumble_tx);
 
     let addr = SocketAddr::new(args.bind, args.port);
     let tcp = TcpListener::bind(addr)
@@ -230,6 +232,12 @@ async fn run(args: RunArgs, dir: PathBuf) -> Result<()> {
         std::thread::spawn(move || read_terminal_commands(cmds));
         println!("  Type  p  + Enter to pair another phone,  d  to list paired phones,  q  to quit.\n");
     }
+    // Which app is in front, for phones' per-app layouts.
+    let (app_tx, mut active_apps) = unbounded_channel::<String>();
+    let config_dir = shared.store.lock().unwrap().dir().to_path_buf();
+    let app_watcher = active_app::watch(app_tx, &config_dir).await;
+    let mut active_app: Option<String> = None;
+
     let tray = if args.no_tray {
         None
     } else {
@@ -267,13 +275,32 @@ async fn run(args: RunArgs, dir: PathBuf) -> Result<()> {
                 }
                 UiCommand::Quit => break,
             },
+            Some(app) = active_apps.recv() => {
+                if active_app.as_deref() != Some(app.as_str()) {
+                    log::debug!("active app: {app}");
+                    send_to_all(&shared, &remotepad_protocol::ServerMsg::ActiveApp { name: app.clone() });
+                    active_app = Some(app);
+                }
+            }
+            Some((session, strong, weak)) = rumble.recv() => {
+                // A game rumbled this session's controller: tell its phone.
+                if let Some(s) = shared.sessions.lock().unwrap().get(&session) {
+                    let _ = s.outbox.send(remotepad_protocol::ServerMsg::Rumble { strong, weak });
+                }
+            }
             Some(event) = events.recv() => match event {
                 ServerEvent::Paired(name) => {
                     remove_pairing_page(&shared);
                     println!("\n  ✓ Paired \"{name}\". It will connect by itself from now on.\n");
                     update_tray(&tray, &shared).await;
                 }
-                ServerEvent::SessionsChanged => update_tray(&tray, &shared).await,
+                ServerEvent::SessionsChanged => {
+                    // Newly connected phones learn which app is in front.
+                    if let Some(app) = &active_app {
+                        send_to_all(&shared, &remotepad_protocol::ServerMsg::ActiveApp { name: app.clone() });
+                    }
+                    update_tray(&tray, &shared).await;
+                }
             },
             _ = tick.tick() => {
                 let expired = {
@@ -293,10 +320,19 @@ async fn run(args: RunArgs, dir: PathBuf) -> Result<()> {
     }
 
     log::info!("shutting down");
+    if let Some(w) = app_watcher {
+        w.stop().await;
+    }
     remove_pairing_page(&shared);
     drop(shared);
     tokio::task::spawn_blocking(move || input_thread.shutdown()).await?;
     Ok(())
+}
+
+fn send_to_all(shared: &Shared, msg: &remotepad_protocol::ServerMsg) {
+    for s in shared.sessions.lock().unwrap().values() {
+        let _ = s.outbox.send(msg.clone());
+    }
 }
 
 async fn update_tray(tray: &Option<tray::TrayHandle>, shared: &Shared) {

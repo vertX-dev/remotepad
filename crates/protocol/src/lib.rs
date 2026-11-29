@@ -19,7 +19,7 @@ pub mod crypto;
 pub mod keys;
 
 /// Bumped on any incompatible change to the wire format.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 /// Default port. The server listens on this number for both TCP and UDP.
 pub const DEFAULT_PORT: u16 = 47800;
 /// Largest TCP frame body a peer may send.
@@ -61,6 +61,8 @@ mod server_type {
     pub const REJECT: u8 = 0x83;
     pub const CHALLENGE: u8 = 0x84;
     pub const PAIRED: u8 = 0x85;
+    pub const RUMBLE: u8 = 0x86;
+    pub const ACTIVE_APP: u8 = 0x87;
 }
 
 /// What a connection is for.
@@ -233,6 +235,11 @@ pub enum ServerMsg {
         server_name: String,
     },
     Pong { nonce: u32 },
+    /// A game is vibrating this phone's controller: motor strengths 0..255
+    /// (0, 0 = stop).
+    Rumble { strong: u8, weak: u8 },
+    /// The app in front on the PC (e.g. "firefox"), for per-app layouts.
+    ActiveApp { name: String },
     /// Handshake refused; the server closes the connection after sending it.
     Reject { reason: RejectReason },
 }
@@ -537,6 +544,15 @@ impl ServerMsg {
                 w.bytes(device_id);
                 w.bytes(secret);
             }
+            ServerMsg::Rumble { strong, weak } => {
+                w.u8(server_type::RUMBLE);
+                w.u8(*strong);
+                w.u8(*weak);
+            }
+            ServerMsg::ActiveApp { name } => {
+                w.u8(server_type::ACTIVE_APP);
+                w.str(name);
+            }
             ServerMsg::Reject { reason } => {
                 w.u8(server_type::REJECT);
                 w.u8(reason.to_u8());
@@ -568,6 +584,11 @@ impl ServerMsg {
                 device_id: r.array()?,
                 secret: r.array()?,
             },
+            server_type::RUMBLE => ServerMsg::Rumble {
+                strong: r.u8()?,
+                weak: r.u8()?,
+            },
+            server_type::ACTIVE_APP => ServerMsg::ActiveApp { name: r.str()? },
             server_type::REJECT => ServerMsg::Reject {
                 reason: RejectReason::from_u8(r.u8()?)?,
             },
@@ -736,6 +757,8 @@ mod tests {
             ServerMsg::Pong { nonce: 7 },
             ServerMsg::Challenge { server_id: [3; 16], nonce: [4; 16] },
             ServerMsg::Paired { device_id: [5; 16], secret: [6; 32] },
+            ServerMsg::Rumble { strong: 255, weak: 3 },
+            ServerMsg::ActiveApp { name: "steam".into() },
             ServerMsg::Reject { reason: RejectReason::VersionMismatch },
             ServerMsg::Reject { reason: RejectReason::Protocol },
             ServerMsg::Reject { reason: RejectReason::UnknownDevice },
@@ -808,20 +831,22 @@ mod tests {
             [b'R', b'P', 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 3]
         );
         let hello = ClientMsg::Hello {
-            version: 4,
+            version: 5,
             mode: HelloMode::Pair,
             device_id: [0; 16],
             nonce: [0x11; 16],
             device_name: "P".into(),
         };
-        let mut expected = vec![0x01, 0x00, 0x04, 0x02];
+        assert_eq!(ServerMsg::Rumble { strong: 200, weak: 10 }.encode(), [0x86, 200, 10]);
+        assert_eq!(ServerMsg::ActiveApp { name: "vlc".into() }.encode(), [0x87, 3, b'v', b'l', b'c']);
+        let mut expected = vec![0x01, 0x00, 0x05, 0x02];
         expected.extend([0u8; 16]);
         expected.extend([0x11u8; 16]);
         expected.extend([1, b'P']);
         assert_eq!(hello.encode(), expected);
-        let reply = DiscoveryReply { version: 4, server_id: [0xEE; 16], tcp_port: 47800, name: "pc".into() };
+        let reply = DiscoveryReply { version: 5, server_id: [0xEE; 16], tcp_port: 47800, name: "pc".into() };
         let mut expected = b"RDR1".to_vec();
-        expected.extend([0x00, 0x04]);
+        expected.extend([0x00, 0x05]);
         expected.extend([0xEEu8; 16]);
         expected.extend([0xBA, 0xB8, 2, b'p', b'c']);
         assert_eq!(reply.encode(), expected);

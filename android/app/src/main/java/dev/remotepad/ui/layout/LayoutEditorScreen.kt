@@ -70,6 +70,7 @@ import dev.remotepad.layout.Control
 import dev.remotepad.layout.ControlType
 import dev.remotepad.layout.DPadMode
 import dev.remotepad.layout.KeyNames
+import dev.remotepad.layout.EditHistory
 import dev.remotepad.layout.Layout
 import dev.remotepad.layout.PAD_NAMES
 import dev.remotepad.layout.LockPoint
@@ -94,25 +95,48 @@ private val HANDLE = 28.dp
 @Composable
 fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
     LandscapeFullscreen()
+    val history = remember(original.id) { EditHistory(original) }
     var draft by remember(original.id) { mutableStateOf(original) }
+    var canUndo by remember(original.id) { mutableStateOf(false) }
+    var canRedo by remember(original.id) { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var showProps by remember { mutableStateOf(false) }
     var addMenu by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     val selected = draft.controls.find { it.id == selectedId }
 
-    fun update(c: Control) {
-        draft = draft.copy(controls = draft.controls.map { if (it.id == c.id) c else it })
+    fun sync() {
+        draft = history.current
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        if (draft.controls.none { it.id == selectedId }) {
+            selectedId = null
+            showProps = false
+        }
+    }
+    /** [key]: changes with the same key close together undo as one step. */
+    fun commit(next: Layout, key: String?) {
+        history.change(next, key)
+        sync()
+    }
+    fun update(c: Control, key: String = "settings:${c.id}") {
+        commit(draft.copy(controls = draft.controls.map { if (it.id == c.id) c else it }), key)
     }
     fun remove(id: String) {
-        draft = draft.copy(controls = draft.controls.filterNot { it.id == id })
-        selectedId = null
-        showProps = false
+        commit(draft.copy(controls = draft.controls.filterNot { it.id == id }), null)
     }
     fun add(c: Control) {
-        draft = draft.copy(controls = draft.controls + c)
+        commit(draft.copy(controls = draft.controls + c), null)
         selectedId = c.id
         showProps = true
+    }
+    fun undo() {
+        history.undo()
+        sync()
+    }
+    fun redo() {
+        history.redo()
+        sync()
     }
     fun done() {
         vm.saveLayout(draft)
@@ -144,6 +168,8 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                 modifier = Modifier.weight(1f, fill = false),
             )
             Spacer(Modifier.weight(1f))
+            TextButton(::undo, enabled = canUndo, contentPadding = BAR_BUTTON_PADDING) { Text("↶ Undo") }
+            TextButton(::redo, enabled = canRedo, contentPadding = BAR_BUTTON_PADDING) { Text("↷ Redo") }
             Box {
                 TextButton({ addMenu = true }, contentPadding = BAR_BUTTON_PADDING) { Text("+ Add") }
                 DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
@@ -153,6 +179,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                         "D-pad" to ControlType.DPad,
                         "Touchpad area" to ControlType.Touchpad,
                         "Analog trigger" to ControlType.Trigger,
+                        "Gyro aim" to ControlType.Gyro,
                     )) {
                         DropdownMenuItem(text = { Text(label) }, onClick = {
                             addMenu = false
@@ -214,7 +241,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
             for (c in draft.controls) {
                 key(c.id) {
                     AtControl(c) {
-                        ControlBody(c, NoopSink, vm.settings) { _ -> }
+                        ControlBody(c, NoopSink, vm.settings) { _, _, _ -> }
                         val isSelected = c.id == selectedId
                         // On top of the control, so the control itself never gets touches.
                         Box(
@@ -231,6 +258,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                         down.consume()
                                         val wasSelected = selectedId == c.id
                                         selectedId = c.id
+                                        history.newStep() // each drag is its own undo step
                                         val start = draft.controls.find { it.id == c.id } ?: return@awaitEachGesture
                                         var raw = Offset(start.x * w, start.y * h)
                                         var travel = 0f
@@ -245,6 +273,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                                         x = snap(raw.x / w, stepX).coerceIn(0f, 1f - cur.w),
                                                         y = snap(raw.y / h, stepY).coerceIn(0f, 1f - cur.h),
                                                     ),
+                                                    key = "move:${c.id}",
                                                 )
                                             }
                                         }
@@ -276,6 +305,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 down.consume()
                                 val start = draft.controls.find { it.id == c.id } ?: return@awaitEachGesture
+                                history.newStep()
                                 var raw = Offset(start.w * w, start.h * h)
                                 trackPointer(down.id) { change ->
                                     raw += change.positionChange()
@@ -285,6 +315,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                                             w = snap(raw.x / w, stepX).coerceIn(minW, 1f - cur.x),
                                             h = snap(raw.y / h, stepY).coerceIn(minH, 1f - cur.y),
                                         ),
+                                        key = "resize:${c.id}",
                                     )
                                 }
                             }
@@ -303,10 +334,10 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
             if (showProps && selected != null) {
                 PropertiesPanel(
                     c = selected,
-                    onChange = ::update,
+                    onChange = { update(it) },
                     onClose = { showProps = false },
                     onDelete = { remove(selected.id) },
-                    preview = vm.haptics::play,
+                    preview = { level, ms, scale -> vm.haptics.play(level, ms, scale) },
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
@@ -336,4 +367,5 @@ private fun newControl(type: ControlType): Control = when (type) {
     ControlType.DPad -> Control(type = type, dpad = DPadMode.Arrows, x = 0.42f, y = 0.3f, w = 0.16f, h = 0.36f)
     ControlType.Touchpad -> Control(type = type, x = 0.3f, y = 0.25f, w = 0.4f, h = 0.5f)
     ControlType.Trigger -> Control(type = type, x = 0.46f, y = 0.2f, w = 0.08f, h = 0.6f)
+    ControlType.Gyro -> Control(type = type, x = 0.44f, y = 0.4f, w = 0.12f, h = 0.2f, round = true)
 }

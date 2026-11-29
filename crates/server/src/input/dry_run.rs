@@ -36,7 +36,7 @@ impl InputBackend for DryRun {
         Ok(())
     }
 
-    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>> {
+    fn create_pad(&mut self, _rumble: super::RumbleSink) -> Result<Box<dyn VirtualPad>> {
         log::info!("[dry-run] controller plugged in");
         Ok(Box::new(DryRunPad))
     }

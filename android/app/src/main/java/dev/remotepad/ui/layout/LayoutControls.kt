@@ -50,6 +50,20 @@ import dev.remotepad.layout.ControlType
 import dev.remotepad.layout.DPadMode
 import dev.remotepad.layout.HeldKeys
 import dev.remotepad.layout.MouseStick
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import dev.remotepad.layout.GyroActivation
+import dev.remotepad.layout.GyroMapper
+import dev.remotepad.layout.GyroMath
+import dev.remotepad.layout.GyroTarget
 import dev.remotepad.layout.PullDirection
 import dev.remotepad.layout.StickMode
 import dev.remotepad.layout.Vibration
@@ -79,6 +93,12 @@ fun BoxWithConstraintsScope.AtControl(c: Control, content: @Composable BoxScope.
     ) { content() }
 }
 
+/** Plays a vibration: level, length in ms (0 = click), strength scale 0..1. */
+typealias Vibrate = (level: Vibration, ms: Int, scale: Float) -> Unit
+
+/** Vibrates the way control [c] is set to. */
+fun Vibrate.feel(c: Control, scale: Float = 1f) = this(c.vibration, c.vibrationMs, scale)
+
 /** Lets layout buttons show and hide the phone keyboard, which the screen owns. */
 class KeyboardToggle(val isOpen: Boolean, val toggle: () -> Unit)
 
@@ -90,7 +110,7 @@ fun PlayControl(
     c: Control,
     sink: ControlSink,
     settings: TouchpadSettings,
-    vibrate: (Vibration) -> Unit,
+    vibrate: Vibrate,
     modifier: Modifier = Modifier,
 ) {
     when (c.type) {
@@ -98,12 +118,13 @@ fun PlayControl(
         ControlType.Stick -> PlayStick(c, sink, vibrate, modifier)
         ControlType.DPad -> PlayDPad(c, sink, vibrate, modifier)
         ControlType.Trigger -> PlayTrigger(c, sink, vibrate, modifier)
+        ControlType.Gyro -> PlayGyro(c, sink, vibrate, modifier)
         ControlType.Touchpad -> Touchpad(
             settings = settings,
             onMove = sink::mouseMove,
             onScroll = sink::scroll,
             onClick = { b: MouseButton ->
-                vibrate(c.vibration)
+                vibrate.feel(c)
                 sink.mouseButton(b, true)
                 sink.mouseButton(b, false)
             },
@@ -134,7 +155,7 @@ fun ButtonFace(label: String, round: Boolean, active: Boolean, modifier: Modifie
 }
 
 @Composable
-private fun PlayButton(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
+private fun PlayButton(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: Modifier) {
     var pressed by remember { mutableStateOf(false) }
     // Toggle buttons stay on between taps.
     var latched by remember { mutableStateOf(false) }
@@ -153,7 +174,7 @@ private fun PlayButton(c: Control, sink: ControlSink, vibrate: (Vibration) -> Un
                 down.consume()
                 val action = control.action
                 if (action == ButtonAction.OpenKeyboard) {
-                    vibrate(control.vibration)
+                    vibrate.feel(control)
                     keyboard.toggle()
                     pressed = true
                     try {
@@ -165,7 +186,7 @@ private fun PlayButton(c: Control, sink: ControlSink, vibrate: (Vibration) -> Un
                 }
                 val isToggle = control.toggle && action !is ButtonAction.Text
                 pressed = true
-                vibrate(control.vibration)
+                vibrate.feel(control)
                 if (isToggle) {
                     latched = !latched
                     applyAction(action, latched, sink)
@@ -177,7 +198,7 @@ private fun PlayButton(c: Control, sink: ControlSink, vibrate: (Vibration) -> Un
                 } finally {
                     pressed = false
                     if (!isToggle) applyAction(action, false, sink)
-                    if (control.vibrateOnRelease) vibrate(control.vibration)
+                    if (control.vibrateOnRelease) vibrate.feel(control)
                 }
             }
         },
@@ -185,7 +206,7 @@ private fun PlayButton(c: Control, sink: ControlSink, vibrate: (Vibration) -> Un
 }
 
 @Composable
-private fun PlayStick(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
+private fun PlayStick(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: Modifier) {
     val held = remember { HeldKeys(sink) }
     val eightWay = remember { EightWay() }
     val zoneTracker = remember { ZoneTracker() }
@@ -230,17 +251,17 @@ private fun PlayStick(c: Control, sink: ControlSink, vibrate: (Vibration) -> Uni
                 StickMode.RightStick -> sink.padStick(false, x, y)
                 StickMode.Mouse -> deflection = Offset(x, y)
                 StickMode.Wasd, StickMode.Arrows ->
-                    if (held.set(dpadKeys(eightWay.update(x, y), mode.dirKeys()!!))) vibrate(control.vibration)
+                    if (held.set(dpadKeys(eightWay.update(x, y), mode.dirKeys()!!))) vibrate.feel(control)
                 StickMode.Custom ->
-                    if (held.set(zoneTracker.update(x, y, control.zones))) vibrate(control.vibration)
+                    if (held.set(zoneTracker.update(x, y, control.zones))) vibrate.feel(control)
             }
         },
         modifier,
         floating = c.floating,
         locks = c.locks,
         // Key sticks vibrate when a key goes down; the others when touched.
-        onTouch = { if (mode.dirKeys() == null && mode != StickMode.Custom) vibrate(control.vibration) },
-        onSnap = { vibrate(control.vibration) },
+        onTouch = { if (mode.dirKeys() == null && mode != StickMode.Custom) vibrate.feel(control) },
+        onSnap = { vibrate.feel(control) },
         decoration = if (mode == StickMode.Custom) {
             { center, radius -> drawZones(control.zones, center, radius, zoneFill, measurer, zoneLabel) }
         } else {
@@ -250,7 +271,7 @@ private fun PlayStick(c: Control, sink: ControlSink, vibrate: (Vibration) -> Uni
 }
 
 @Composable
-private fun PlayDPad(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
+private fun PlayDPad(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: Modifier) {
     val held = remember { HeldKeys(sink) }
     val mode = c.dpad
     val keys = c.dpadDirKeys()
@@ -267,7 +288,7 @@ private fun PlayDPad(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit
                 else -> keys?.let { held.set(dpadKeys(bits, it)) }
             }
         },
-        { vibrate(c.vibration) },
+        { vibrate.feel(c) },
         modifier,
     )
 }
@@ -277,7 +298,7 @@ private fun PlayDPad(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit
  * direction), the harder LT/RT is pressed.
  */
 @Composable
-private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: (Vibration) -> Unit, modifier: Modifier) {
+private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: Modifier) {
     var value by remember { mutableFloatStateOf(0f) }
     val control by rememberUpdatedState(c)
     DisposableEffect(c.leftTrigger) {
@@ -292,15 +313,24 @@ private fun PlayTrigger(c: Control, sink: ControlSink, vibrate: (Vibration) -> U
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
-                vibrate(control.vibration)
+                vibrate.feel(control)
                 var atFull = false
+                var step = 0
                 fun update(p: Offset) {
                     val v = triggerValue(control.pull.fraction(p.x, p.y, size.width.toFloat(), size.height.toFloat()))
                     value = v
                     sink.padTriggerValue(control.leftTrigger, v)
-                    // A second tap of vibration when it bottoms out.
-                    if (v >= 1f && !atFull) vibrate(control.vibration)
-                    atFull = v >= 1f || (atFull && v > 0.9f)
+                    val steps = control.triggerSteps
+                    if (steps > 0) {
+                        // A pulse each time it passes another step, stronger the further it's pressed.
+                        val now = (v * steps).toInt().coerceAtMost(steps)
+                        if (now > step) vibrate.feel(control, scale = v.coerceAtLeast(0.15f))
+                        step = now
+                    } else {
+                        // A second tap of vibration when it bottoms out.
+                        if (v >= 1f && !atFull) vibrate.feel(control)
+                        atFull = v >= 1f || (atFull && v > 0.9f)
+                    }
                 }
                 update(down.position)
                 try {
@@ -367,6 +397,100 @@ object NoopSink : ControlSink {
 
 /** Fills a control's box with its working (or, in the editor, inert) control. */
 @Composable
-fun ControlBody(c: Control, sink: ControlSink, settings: TouchpadSettings, vibrate: (Vibration) -> Unit) {
+fun ControlBody(c: Control, sink: ControlSink, settings: TouchpadSettings, vibrate: Vibrate) {
     PlayControl(c, sink, settings, vibrate, Modifier.fillMaxSize())
+}
+
+/** The screen's rotation (quarter turns), to turn gyro axes into screen axes. */
+private fun displayRotation(context: Context, view: View): Int =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        view.display?.rotation ?: 0
+    } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(WindowManager::class.java)?.defaultDisplay?.rotation ?: 0
+    }
+
+/**
+ * Gyro aiming: while active, turning / tilting the phone moves the mouse or
+ * a controller stick. Hold, toggle, or always on.
+ */
+@Composable
+private fun PlayGyro(c: Control, sink: ControlSink, vibrate: Vibrate, modifier: Modifier) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val control by rememberUpdatedState(c)
+    var held by remember { mutableStateOf(false) }
+    var toggled by remember { mutableStateOf(false) }
+    val sensors = remember { context.getSystemService(SensorManager::class.java) }
+    val gyro = remember { sensors?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) }
+    val active = gyro != null && when (c.gyroActivation) {
+        GyroActivation.Hold -> held
+        GyroActivation.Toggle -> toggled
+        GyroActivation.Always -> true
+    }
+
+    DisposableEffect(active, c.gyroTarget) {
+        if (!active || sensors == null) return@DisposableEffect onDispose {}
+        val target = c.gyroTarget
+        val mapper = GyroMapper()
+        var lastNs = 0L
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val dt = if (lastNs == 0L) 0f else (e.timestamp - lastNs) / 1e9f
+                lastNs = e.timestamp
+                val (sx, sy, sz) = GyroMath.toScreen(e.values[0], e.values[1], e.values[2], displayRotation(context, view))
+                val (right, up) = mapper.aim(sx, sy, sz, control)
+                when (target) {
+                    GyroTarget.Mouse -> if (dt in 0f..0.1f) {
+                        val (dx, dy) = mapper.mouse(right, up, dt, control.gyroSpeed)
+                        if (dx != 0 || dy != 0) sink.mouseMove(dx, dy)
+                    }
+                    GyroTarget.RightStick, GyroTarget.LeftStick -> {
+                        val (x, y) = mapper.stick(right, up, control.gyroSpeed)
+                        sink.padStick(target == GyroTarget.LeftStick, x, y)
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        sensors.registerListener(listener, gyro, 5000) // 200 samples/s
+        onDispose {
+            sensors.unregisterListener(listener)
+            if (target != GyroTarget.Mouse) sink.padStick(target == GyroTarget.LeftStick, 0f, 0f)
+        }
+    }
+
+    val label = when {
+        gyro == null -> "No gyroscope"
+        c.gyroActivation == GyroActivation.Always -> "${c.displayLabel()} (on)"
+        else -> c.displayLabel()
+    }
+    ButtonFace(
+        label,
+        c.round,
+        active = active,
+        modifier = modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                vibrate.feel(control)
+                when (control.gyroActivation) {
+                    GyroActivation.Hold -> {
+                        held = true
+                        try {
+                            trackPointer(down.id) {}
+                        } finally {
+                            held = false
+                        }
+                    }
+                    GyroActivation.Toggle -> {
+                        toggled = !toggled
+                        trackPointer(down.id) {}
+                    }
+                    GyroActivation.Always -> trackPointer(down.id) {}
+                }
+            }
+        },
+    )
 }

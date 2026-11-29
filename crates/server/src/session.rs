@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWrite;
 use tokio::net::TcpStream;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,6 +33,8 @@ pub struct SessionEntry {
     pub last_counter: Option<u64>,
     /// Counter of the last gamepad snapshot applied; older ones are dropped.
     pub last_pad_counter: Option<u64>,
+    /// Messages to send to this phone (rumble, active app).
+    pub outbox: UnboundedSender<ServerMsg>,
 }
 
 pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
@@ -157,6 +160,9 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
     }
 
     // --- Session ---------------------------------------------------------
+    // One task writes everything sent to the phone, so replies and pushed
+    // messages (rumble, active app) never interleave mid-frame.
+    let (outbox, mut out_rx) = unbounded_channel::<ServerMsg>();
     // From here on, the guard removes the session and releases its input
     // however this function exits.
     let mut session = SessionGuard::register(
@@ -164,6 +170,7 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
         peer.ip().to_canonical(),
         name.clone(),
         DatagramCipher::new(&keys),
+        outbox.clone(),
     )?;
     send_sealed(
         &mut wr,
@@ -177,6 +184,15 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
     )
     .await?;
     log::info!("{peer}: \"{name}\" connected (session {:016x})", session.id);
+    let _ = shared.events.send(ServerEvent::SessionsChanged);
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            if send_sealed(&mut wr, &mut tx, &msg).await.is_err() {
+                break;
+            }
+        }
+    });
+    let _stop_writer = AbortOnDrop(writer);
 
     let heartbeat_timeout = Duration::from_millis(HEARTBEAT_TIMEOUT_MS);
     loop {
@@ -192,7 +208,9 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
         let plain = rx.open(&body).context("frame failed to decrypt")?;
         let msg = ClientMsg::decode(&plain).context("bad message")?;
         match msg {
-            ClientMsg::Ping { nonce } => send_sealed(&mut wr, &mut tx, &ServerMsg::Pong { nonce }).await?,
+            ClientMsg::Ping { nonce } => {
+                let _ = outbox.send(ServerMsg::Pong { nonce });
+            }
             ClientMsg::Hello { .. } | ClientMsg::Ready => bail!("unexpected handshake message"),
             other => {
                 match other {
@@ -208,6 +226,14 @@ async fn run(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) -> Resul
     }
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// A registered session. Dropping it unregisters the session and releases
 /// every button and key it still holds, so a dropped Wi-Fi connection can't
 /// leave anything stuck down.
@@ -218,7 +244,13 @@ struct SessionGuard {
 }
 
 impl SessionGuard {
-    fn register(shared: Arc<Shared>, peer_ip: IpAddr, device_name: String, cipher: DatagramCipher) -> Result<Self> {
+    fn register(
+        shared: Arc<Shared>,
+        peer_ip: IpAddr,
+        device_name: String,
+        cipher: DatagramCipher,
+        outbox: UnboundedSender<ServerMsg>,
+    ) -> Result<Self> {
         let mut sessions = shared.sessions.lock().unwrap();
         let id = loop {
             let id = u64::from_be_bytes(random::<8>()?);
@@ -235,10 +267,10 @@ impl SessionGuard {
                 replay: ReplayWindow::default(),
                 last_counter: None,
                 last_pad_counter: None,
+                outbox,
             },
         );
         drop(sessions);
-        let _ = shared.events.send(ServerEvent::SessionsChanged);
         Ok(SessionGuard {
             shared,
             id,

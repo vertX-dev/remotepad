@@ -13,10 +13,20 @@ data class Layout(
     val id: String = newId(),
     val name: String,
     val controls: List<Control> = emptyList(),
+    /** PC apps this layout opens for (matched against the app name, any case). */
+    val apps: List<String> = emptyList(),
 )
 
 @Serializable
-enum class ControlType { Button, Stick, DPad, Touchpad, Trigger }
+enum class ControlType { Button, Stick, DPad, Touchpad, Trigger, Gyro }
+
+/** Gyro: what tilting the phone moves. */
+@Serializable
+enum class GyroTarget { Mouse, RightStick, LeftStick }
+
+/** Gyro: when it's on. */
+@Serializable
+enum class GyroActivation { Hold, Toggle, Always }
 
 /** How strongly a control vibrates the phone when used. */
 @Serializable
@@ -43,6 +53,8 @@ data class StickZone(
     val width: Float,
     val minDist: Float = 0.25f,
     val maxDist: Float = 1f,
+    /** Action name for Settings → Keybinds (e.g. "Forward"). */
+    val name: String = "",
 )
 
 /**
@@ -94,6 +106,19 @@ data class Control(
     val vibration: Vibration = Vibration.Light,
     /** Buttons: vibrate when released too. */
     val vibrateOnRelease: Boolean = false,
+    /** Vibration length in ms; 0 = a short click. */
+    val vibrationMs: Int = 0,
+    /** Trigger: also pulse at this many steps along the bar, stronger as it's pressed harder (0 = off). */
+    val triggerSteps: Int = 0,
+    /** Action name for Settings → Keybinds; controls with the same name change together. */
+    val name: String = "",
+    val gyroTarget: GyroTarget = GyroTarget.Mouse,
+    val gyroActivation: GyroActivation = GyroActivation.Hold,
+    val gyroSpeed: Float = 1f,
+    val gyroInvertX: Boolean = false,
+    val gyroInvertY: Boolean = false,
+    /** Gyro: left/right comes from tilting the phone like a steering wheel instead of turning it. */
+    val gyroRoll: Boolean = false,
 )
 
 @Serializable

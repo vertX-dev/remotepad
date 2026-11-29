@@ -1555,6 +1555,7 @@ dependencies = [
  "getrandom",
  "if-addrs",
  "ksni",
+ "libc",
  "log",
  "open",
  "qrcode",
@@ -1565,6 +1566,7 @@ dependencies = [
  "tray-icon",
  "vigem-client",
  "windows-sys",
+ "zbus",
 ]
 
 [[package]]

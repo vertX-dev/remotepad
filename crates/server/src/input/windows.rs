@@ -296,7 +296,7 @@ impl InputBackend for SendInputBackend {
         send(&inputs)
     }
 
-    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>> {
+    fn create_pad(&mut self, rumble: super::RumbleSink) -> Result<Box<dyn VirtualPad>> {
         if self.vigem.is_none() {
             let client = vigem_client::Client::connect()
                 .map_err(|e| anyhow!("can't reach ViGEmBus ({e}); {VIGEM_HELP}"))?;
@@ -312,6 +312,13 @@ impl InputBackend for SendInputBackend {
             vigem_client::Xbox360Wired::new(client, vigem_client::TargetId::XBOX360_WIRED);
         target.plugin().map_err(|e| anyhow!("couldn't plug in the controller: {e}"))?;
         target.wait_ready().map_err(|e| anyhow!("controller didn't become ready: {e}"))?;
+        // Games' rumble arrives as notifications on a thread of its own.
+        match target.request_notification() {
+            Ok(request) => {
+                request.spawn_thread(move |_, n| rumble(n.large_motor, n.small_motor));
+            }
+            Err(e) => log::warn!("no rumble from this controller: {e}"),
+        }
         Ok(Box::new(VigemPad { target }))
     }
 

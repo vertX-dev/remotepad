@@ -66,7 +66,16 @@ pub enum Held {
 /// A virtual game controller. Dropping it unplugs it.
 pub trait VirtualPad {
     fn update(&mut self, state: &GamepadState) -> Result<()>;
+    /// Checks for force feedback from games (called every few ms).
+    fn poll(&mut self) {}
 }
+
+/// Where a controller reports rumble from games: (strong, weak) motor
+/// strength 0..255; (0, 0) = stopped.
+pub type RumbleSink = Box<dyn Fn(u8, u8) + Send>;
+
+/// Rumble for a session's controller: (session, strong, weak).
+pub type RumbleEvents = tokio::sync::mpsc::UnboundedSender<(u64, u8, u8)>;
 
 /// A way of making the OS believe a mouse, keyboard and controllers exist.
 pub trait InputBackend: Send {
@@ -81,8 +90,8 @@ pub trait InputBackend: Send {
     /// modifier the user latched), so the backend doesn't press or release
     /// them itself.
     fn text(&mut self, text: &str, held_keys: &HashSet<u16>) -> Result<()>;
-    /// Plugs in a new virtual Xbox 360 controller.
-    fn create_pad(&mut self) -> Result<Box<dyn VirtualPad>>;
+    /// Plugs in a new virtual Xbox 360 controller. Game rumble goes to [rumble].
+    fn create_pad(&mut self, rumble: RumbleSink) -> Result<Box<dyn VirtualPad>>;
     /// Whether held keys need repeating by us. Linux compositors repeat on
     /// their own; Windows doesn't repeat injected keys.
     fn wants_key_repeat(&self) -> bool {
@@ -178,11 +187,11 @@ pub struct InputThread {
 }
 
 impl InputThread {
-    pub fn spawn(mut backend: Box<dyn InputBackend>) -> Self {
+    pub fn spawn(mut backend: Box<dyn InputBackend>, rumble: RumbleEvents) -> Self {
         let (tx, rx) = mpsc::channel();
         let join = std::thread::Builder::new()
             .name("input".into())
-            .spawn(move || run(backend.as_mut(), rx))
+            .spawn(move || run(backend.as_mut(), rx, rumble))
             .expect("failed to spawn input thread");
         InputThread {
             handle: InputHandle(tx),
@@ -206,6 +215,8 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(33);
 /// A controller that hears nothing for this long goes back to neutral
 /// (clients resend their state at least every 100 ms).
 const PAD_STALE: Duration = Duration::from_millis(1000);
+/// How often controllers are checked for game rumble.
+const PAD_POLL: Duration = Duration::from_millis(10);
 
 struct PadEntry {
     pad: Box<dyn VirtualPad>,
@@ -213,7 +224,7 @@ struct PadEntry {
     updated: Instant,
 }
 
-fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
+fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>, rumble: RumbleEvents) {
     let mut held_buttons: HashSet<MouseButton> = HashSet::new();
     let mut held_keys: HashSet<u16> = HashSet::new();
     // The key being auto-repeated and when it next fires (Windows only).
@@ -234,7 +245,8 @@ fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
             .filter(|e| !e.state.is_neutral())
             .map(|e| e.updated + PAD_STALE)
             .min();
-        let deadline = [repeat.map(|(_, at)| at), pad_deadline].into_iter().flatten().min();
+        let poll_deadline = pads.values().flatten().next().map(|_| Instant::now() + PAD_POLL);
+        let deadline = [repeat.map(|(_, at)| at), pad_deadline, poll_deadline].into_iter().flatten().min();
         let env = match deadline {
             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(env) => Some(env),
@@ -255,6 +267,9 @@ fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
             repeat = Some((usage, at + REPEAT_INTERVAL));
         }
         for (session, entry) in pads.iter_mut() {
+            if let Some(e) = entry {
+                e.pad.poll();
+            }
             if let Some(e) = entry
                 && !e.state.is_neutral()
                 && now >= e.updated + PAD_STALE
@@ -297,7 +312,13 @@ fn run(backend: &mut dyn InputBackend, rx: mpsc::Receiver<Envelope>) {
             }
             InputCmd::Text(text) => backend.text(&text, &held_keys),
             InputCmd::Gamepad { session, state } => {
-                let entry = pads.entry(session).or_insert_with(|| match backend.create_pad() {
+                let sink: RumbleSink = {
+                    let rumble = rumble.clone();
+                    Box::new(move |strong, weak| {
+                        let _ = rumble.send((session, strong, weak));
+                    })
+                };
+                let entry = pads.entry(session).or_insert_with(|| match backend.create_pad(sink) {
                     Ok(pad) => {
                         log::info!("session {session:016x}: controller plugged in");
                         Some(PadEntry {
