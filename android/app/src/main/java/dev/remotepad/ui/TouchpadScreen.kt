@@ -1,5 +1,6 @@
 package dev.remotepad.ui
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
@@ -122,18 +123,34 @@ fun TouchpadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
             onDisconnect = vm::disconnect,
             onLatency = { vm.latencyOpen = true },
         )
-        Touchpad(
-            settings = vm.settings,
-            onMove = vm.client::move,
-            onScroll = vm.client::scroll,
-            onClick = { button ->
-                haptic()
-                vm.client.click(button)
-            },
-            modifier = Modifier
+        Row(
+            Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-        )
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Touchpad(
+                settings = vm.settings,
+                onMove = vm.client::move,
+                onScroll = vm.client::scroll,
+                onClick = { button ->
+                    haptic()
+                    vm.client.click(button)
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            )
+            if (vm.settings.scrollStrip) {
+                ScrollStrip(
+                    settings = vm.settings,
+                    onScroll = vm.client::scroll,
+                    modifier = Modifier
+                        .width(44.dp)
+                        .fillMaxHeight(),
+                )
+            }
+        }
         if (keyboardOn) {
             SpecialKeys(
                 keyboard = vm.keyboard,

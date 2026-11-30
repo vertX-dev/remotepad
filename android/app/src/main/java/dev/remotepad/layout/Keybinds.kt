@@ -19,7 +19,7 @@ fun Control.usedKeys(): List<Pair<Int, String>> {
             else -> emptyList()
         }
         ControlType.DPad -> dpadDirKeys()?.let { dirs(it, label.ifBlank { "D-pad" }) }.orEmpty()
-        ControlType.Touchpad, ControlType.Trigger, ControlType.Gyro -> emptyList()
+        ControlType.Touchpad, ControlType.Trigger, ControlType.Gyro, ControlType.Scroll -> emptyList()
     }
 }
 
@@ -51,7 +51,7 @@ fun Control.remapKey(from: Int, to: Int): Control {
             val k = dpadDirKeys()!!
             copy(dpad = DPadMode.Custom, dpadKeys = listOf(k.up, k.down, k.left, k.right).map { if (it == from) to else it })
         }
-        ControlType.Touchpad, ControlType.Trigger, ControlType.Gyro -> this
+        ControlType.Touchpad, ControlType.Trigger, ControlType.Gyro, ControlType.Scroll -> this
     }
 }
 

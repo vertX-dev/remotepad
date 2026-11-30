@@ -20,7 +20,7 @@ data class Layout(
 )
 
 @Serializable
-enum class ControlType { Button, Stick, DPad, Touchpad, Trigger, Gyro }
+enum class ControlType { Button, Stick, DPad, Touchpad, Trigger, Gyro, Scroll }
 
 /** Gyro: what tilting the phone moves. */
 @Serializable
@@ -132,6 +132,10 @@ data class Control(
     val gyroInvertY: Boolean = false,
     /** Gyro: left/right comes from tilting the phone like a steering wheel instead of turning it. */
     val gyroRoll: Boolean = false,
+    /** Scroll strip: scrolls sideways instead of up and down. */
+    val scrollHorizontal: Boolean = false,
+    /** Scroll strip: a flick keeps scrolling and slows down. */
+    val scrollFling: Boolean = true,
     /** Editor only: controls sharing a group id are selected, moved and aligned together. */
     val group: String? = null,
 )

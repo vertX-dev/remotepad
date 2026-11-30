@@ -10,6 +10,8 @@ data class TouchpadSettings(
     val scrollSpeed: Float = 1.0f,
     /** Content follows the fingers, like scrolling on the phone itself. */
     val naturalScroll: Boolean = true,
+    /** Touchpad screen: a strip beside the touchpad for one-finger scrolling. */
+    val scrollStrip: Boolean = true,
 )
 
 /**

@@ -1,5 +1,6 @@
 package dev.remotepad.ui.layout
 
+import dev.remotepad.ui.ScrollStrip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -122,6 +123,15 @@ fun PlayControl(
         ControlType.DPad -> PlayDPad(c, sink, vibrate, modifier)
         ControlType.Trigger -> PlayTrigger(c, sink, vibrate, modifier)
         ControlType.Gyro -> PlayGyro(c, sink, vibrate, modifier)
+        ControlType.Scroll -> ScrollStrip(
+            settings = settings,
+            onScroll = sink::scroll,
+            modifier = modifier,
+            horizontal = c.scrollHorizontal,
+            speed = c.speed,
+            fling = c.scrollFling,
+            onNotch = { vibrate.feel(c) },
+        )
         ControlType.Touchpad -> Touchpad(
             settings = settings,
             onMove = sink::mouseMove,

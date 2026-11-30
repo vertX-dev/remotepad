@@ -411,6 +411,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             putFloat("acceleration", s.acceleration)
             putFloat("scrollSpeed", s.scrollSpeed)
             putBoolean("naturalScroll", s.naturalScroll)
+            putBoolean("scrollStrip", s.scrollStrip)
         }
     }
 
@@ -421,6 +422,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             acceleration = prefs.getFloat("acceleration", d.acceleration),
             scrollSpeed = prefs.getFloat("scrollSpeed", d.scrollSpeed),
             naturalScroll = prefs.getBoolean("naturalScroll", d.naturalScroll),
+            scrollStrip = prefs.getBoolean("scrollStrip", d.scrollStrip),
         )
     }
 

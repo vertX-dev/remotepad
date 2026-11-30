@@ -1,5 +1,8 @@
 package dev.remotepad.ui.layout
 
+import dev.remotepad.ui.controlSafe
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -196,7 +199,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.controlSafe)) {
         // Toolbar: the title gives way first; the buttons scroll sideways if they still don't fit.
         Row(
             Modifier
@@ -229,6 +232,7 @@ fun LayoutEditorScreen(vm: AppViewModel, original: Layout) {
                             "Touchpad area" to ControlType.Touchpad,
                             "Analog trigger" to ControlType.Trigger,
                             "Gyro aim" to ControlType.Gyro,
+                            "Scroll strip" to ControlType.Scroll,
                         )) {
                             DropdownMenuItem(text = { Text(label) }, onClick = {
                                 addMenu = false
@@ -569,4 +573,5 @@ private fun newControl(type: ControlType): Control = when (type) {
     ControlType.Touchpad -> Control(type = type, x = 0.3f, y = 0.25f, w = 0.4f, h = 0.5f)
     ControlType.Trigger -> Control(type = type, x = 0.46f, y = 0.2f, w = 0.08f, h = 0.6f)
     ControlType.Gyro -> Control(type = type, x = 0.44f, y = 0.4f, w = 0.12f, h = 0.2f, round = true)
+    ControlType.Scroll -> Control(type = type, x = 0.47f, y = 0.2f, w = 0.06f, h = 0.6f)
 }

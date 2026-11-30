@@ -1,5 +1,7 @@
 package dev.remotepad.ui.layout
 
+import dev.remotepad.ui.controlSafe
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -73,7 +75,7 @@ fun LayoutPlayerScreen(vm: AppViewModel, layout: Layout, state: ConnectionState.
     }
 
     CompositionLocalProvider(LocalKeyboardToggle provides keyboardToggle) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.controlSafe)) {
             Row(
                 Modifier
                     .fillMaxWidth()

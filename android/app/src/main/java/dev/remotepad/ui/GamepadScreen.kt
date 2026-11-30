@@ -1,5 +1,7 @@
 package dev.remotepad.ui
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import android.view.HapticFeedbackConstants
@@ -54,6 +56,7 @@ fun GamepadScreen(vm: AppViewModel, state: ConnectionState.Connected) {
     Row(
         Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.controlSafe)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {

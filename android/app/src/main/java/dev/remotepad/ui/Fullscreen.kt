@@ -2,6 +2,11 @@ package dev.remotepad.ui
 
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
@@ -35,3 +40,12 @@ fun ControlFullscreen(portrait: Boolean) {
         }
     }
 }
+
+/**
+ * Room to leave around full-screen controls: the camera cutout and the system
+ * bars. The bars count even while hidden, because a swipe brings them back
+ * over the controls. Matches the touchpad screen's padding.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+val WindowInsets.Companion.controlSafe: WindowInsets
+    @Composable get() = systemBarsIgnoringVisibility.union(displayCutout)

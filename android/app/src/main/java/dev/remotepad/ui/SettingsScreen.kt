@@ -95,6 +95,7 @@ private fun TouchpadTab(s: TouchpadSettings, onChange: (TouchpadSettings) -> Uni
         SliderRow("Acceleration", s.acceleration, 0f..2f) { onChange(s.copy(acceleration = it)) }
         SliderRow("Scroll speed", s.scrollSpeed, 0.3f..3f) { onChange(s.copy(scrollSpeed = it)) }
         SwitchRow("Natural scrolling", "Content follows your fingers", s.naturalScroll) { onChange(s.copy(naturalScroll = it)) }
+        SwitchRow("Scroll strip", "A strip beside the touchpad: drag it with one finger to scroll", s.scrollStrip) { onChange(s.copy(scrollStrip = it)) }
         Text(
             "These apply to the touchpad screen and to touchpad areas in layouts.",
             style = MaterialTheme.typography.bodySmall,

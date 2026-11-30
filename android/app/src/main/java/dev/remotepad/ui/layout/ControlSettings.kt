@@ -83,7 +83,7 @@ import kotlin.math.roundToInt
 /** A category in a control's settings. */
 private enum class Tab(val label: String) {
     Action("Action"), Mode("Mode"), DPadKeys("Keys"), Zones("Zones"), Locks("Lock points"),
-    Trigger("Trigger"), Gyro("Gyro"), Feel("Feel"), Look("Look"), About("About"),
+    Trigger("Trigger"), Gyro("Gyro"), Scroll("Scroll"), Feel("Feel"), Look("Look"), About("About"),
 }
 
 private fun tabsFor(c: Control): List<Tab> = when (c.type) {
@@ -93,6 +93,7 @@ private fun tabsFor(c: Control): List<Tab> = when (c.type) {
     ControlType.Trigger -> listOf(Tab.Trigger, Tab.Feel, Tab.Look)
     ControlType.Touchpad -> listOf(Tab.About, Tab.Feel, Tab.Look)
     ControlType.Gyro -> listOf(Tab.Gyro, Tab.Feel, Tab.Look)
+    ControlType.Scroll -> listOf(Tab.Scroll, Tab.Feel, Tab.Look)
 }
 
 internal fun typeName(t: ControlType) = when (t) {
@@ -102,6 +103,7 @@ internal fun typeName(t: ControlType) = when (t) {
     ControlType.Touchpad -> "Touchpad area"
     ControlType.Trigger -> "Analog trigger"
     ControlType.Gyro -> "Gyro aim"
+    ControlType.Scroll -> "Scroll strip"
 }
 
 /**
@@ -164,6 +166,7 @@ fun PropertiesPanel(
                         Tab.Locks -> LocksTab(c, onChange)
                         Tab.Trigger -> Scrolling { TriggerTab(c, onChange) }
                         Tab.Gyro -> Scrolling { GyroTab(c, onChange) }
+                        Tab.Scroll -> Scrolling { ScrollTab(c, onChange) }
                         Tab.Feel -> Scrolling { FeelTab(c, onChange, preview) }
                         Tab.Look -> Scrolling { LookTab(c, onChange) }
                         Tab.About -> Scrolling {
@@ -722,6 +725,7 @@ private fun FeelTab(c: Control, onChange: (Control) -> Unit, preview: Vibrate) {
             ControlType.Trigger -> "Vibrates when touched, and again on reaching a full press."
             ControlType.Touchpad -> "Vibrates on taps (clicks)."
             ControlType.Gyro -> "Vibrates when you touch it."
+            ControlType.Scroll -> "Ticks once per wheel notch as you drag, like a notched mouse wheel."
         },
     )
     if (c.type == ControlType.Button) {
@@ -778,6 +782,25 @@ private fun ActionNameField(name: String, onChange: (String) -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     )
     Hint("Named keys are listed in Settings → Keybinds. Everything with the same name, in any layout, changes together.")
+}
+
+@Composable
+private fun ScrollTab(c: Control, onChange: (Control) -> Unit) {
+    Section("Scrolls")
+    Chips(listOf("↕ Up and down" to false, "↔ Sideways" to true), c.scrollHorizontal) { onChange(c.copy(scrollHorizontal = it)) }
+    Text("Speed: %.1f×".format(c.speed))
+    Slider(value = c.speed, onValueChange = { onChange(c.copy(speed = (it * 10).roundToInt() / 10f)) }, valueRange = 0.3f..3f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Keep scrolling after a flick")
+            Hint("Like scrolling on the phone: flick and it glides to a stop. Touch the strip to stop it.")
+        }
+        Switch(checked = c.scrollFling, onCheckedChange = { onChange(c.copy(scrollFling = it)) })
+    }
+    Hint(
+        "Drag along the strip with one finger to turn the mouse wheel. Direction and base speed come from " +
+            "Settings → Touchpad (natural scrolling, scroll speed); the speed here multiplies it.",
+    )
 }
 
 @Composable

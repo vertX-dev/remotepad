@@ -68,6 +68,8 @@ when they're on the network; PCs that answer but aren't paired yet are listed wi
 
 - one finger: move the pointer, tap to left-click
 - two fingers: scroll, tap to right-click
+- the **scroll strip** beside the touchpad: drag it with one finger to scroll. Flick it
+  and it keeps gliding until you touch it again. Turn it off in Settings → Touchpad.
 - three-finger tap: middle click
 - the Left / Middle / Right buttons stay pressed while held. To drag, hold Left with
   your thumb and move with another finger.
@@ -125,11 +127,13 @@ remote** (touchpad, arrows, Back/Select, volume, Alt+Tab). **+ New** starts from
 or from a blank screen, landscape or vertical.
 
 A layout is landscape or **vertical** (portrait). The player and editor turn the screen to
-match. **More → Make vertical / Make horizontal** flips an existing layout; controls keep
+match. Layouts (and the gamepad) stay clear of the camera cutout and of the system bars,
+even while the bars are hidden, so a swipe that brings them back never covers a control. **More → Make vertical / Make horizontal** flips an existing layout; controls keep
 their relative positions, so you'll probably want to tidy it up in the editor.
 
 In the **editor**:
-- **+ Add** places a button, stick, D-pad, touchpad area, analog trigger or gyro aim.
+- **+ Add** places a button, stick, D-pad, touchpad area, analog trigger, gyro aim or
+  scroll strip.
 - Drag a control to move it, and drag the round handle to resize it. Everything snaps
   to an 8 dp grid. While dragging, pink **snap guides** appear when the selection's edge or
   middle lines up with another control's edge or middle, or with the middle of the
@@ -198,6 +202,9 @@ In the **editor**:
     press, and touchpad areas on taps. Analog triggers can also **pulse while pressing**:
     a pulse each time the press passes another of up to 10 steps, stronger the harder it's pressed.
   - **Touchpad area:** a mouse touchpad, for example for mouse-look.
+  - **Scroll strip:** drag with one finger to turn the mouse wheel, up and down or
+    sideways, with its own speed. A flick keeps scrolling until you touch it again
+    (can be turned off), and it can tick once per wheel notch.
 - **Done** (or Back) saves. **Discard** throws the changes away.
 
 Layouts are stored on the phone. **More → Copy to clipboard** shares one as text, and
